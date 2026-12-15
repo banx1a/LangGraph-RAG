@@ -547,6 +547,25 @@ def _unanswerable_summary(rows):
     }
 
 
+def _answerable_refusal_summary(per_question):
+    if not per_question:
+        return {
+            "n": 0,
+            "refused": 0,
+            "false_refusal_rate": None,
+            "criterion": "trace 含 no_answer 节点，或回答包含拒答短语",
+            "refused_ids": [],
+        }
+    refused_rows = [row for row in per_question if row.get("refused")]
+    return {
+        "n": len(per_question),
+        "refused": len(refused_rows),
+        "false_refusal_rate": round(len(refused_rows) / len(per_question), 4),
+        "criterion": "trace 含 no_answer 节点，或回答包含拒答短语",
+        "refused_ids": [row["id"] for row in refused_rows],
+    }
+
+
 def _git_commit_fallback():
     git_dir = ROOT / ".git"
     if not git_dir.is_dir():
@@ -651,6 +670,7 @@ def build_report(
             "unanswerable": _latency_summary(unanswerable_rows),
         },
         "unanswerable": _unanswerable_summary(unanswerable_rows),
+        "answerable_refusal": _answerable_refusal_summary(per_question),
         "low_score_cases": low_score_cases,
         "per_question": per_question,
     }
@@ -688,6 +708,8 @@ def render_markdown(report):
         )
     lines += [
         "",
+        "> 失败样本同时计入缺失/NaN；均值只对有效样本计算。",
+        "",
         "## 路由分布",
         "",
         "| 题目集合 | route | 数量 |",
@@ -696,6 +718,17 @@ def render_markdown(report):
     for subset in ("answerable", "unanswerable"):
         for route, count in report["route_distribution"][subset].items():
             lines.append(f"| {subset} | {route} | {count} |")
+    answerable_refusal = report.get("answerable_refusal")
+    if answerable_refusal:
+        refused_ids = ", ".join(answerable_refusal.get("refused_ids") or [])
+        lines += [
+            "",
+            "## 可回答题误拒答",
+            "",
+            f"- 样本数：{answerable_refusal['n']}；误拒答数：{answerable_refusal['refused']}；误拒答率：{_fmt_score(answerable_refusal['false_refusal_rate'])}",
+            f"- 判据：{answerable_refusal['criterion']}",
+            f"- 误拒答 ID：{refused_ids or '无'}",
+        ]
     lines += [
         "",
         "## 无答案题拒答率",
@@ -764,14 +797,17 @@ def render_markdown(report):
         else:
             lines.append("  （无检索上下文）")
         lines.append("")
+    rerank_suffix = "" if generation.get("rerank_enabled") else " --no-rerank"
+    run_prefix = "& '.venv-eval\\Scripts\\python.exe' 'eval\\run_ragas.py'"
+    full_command = run_prefix + rerank_suffix
     lines += [
         "## 复现命令",
         "",
         "~~~powershell",
         "# 前提：基础解释器已安装 requirements.txt，评测虚拟环境已安装 requirements-eval.txt",
-        ".venv-eval/Scripts/python.exe eval/run_ragas.py --limit 3 --no-rerank",
-        ".venv-eval/Scripts/python.exe eval/run_ragas.py",
-        ".venv-eval/Scripts/python.exe eval/run_ragas.py --score-only",
+        run_prefix + " --limit 3 --no-rerank",
+        full_command,
+        run_prefix + " --score-only",
         "~~~",
         "",
         "## 局限性",
@@ -779,10 +815,15 @@ def render_markdown(report):
         "- RAGAS 使用 LLM 作为裁判，单次结果会有模型随机性与 API 波动；这里记录的是单次运行的观测，不是统计显著性结论。",
         "- 评测集只有 40 题（35 可答 + 5 无答案）和 5 篇 PDF，样本量小，适合做项目内回归和案例诊断，不宜外推到所有中文文档。",
         "- 5 道无答案题不参与 RAGAS 指标，只用自定义拒答判据统计拒答率；该判据不是 RAGAS 官方指标。",
+        "- 可回答题被拒答时按 0 分参与 RAGAS 均值，因为参考答案存在但系统没有回答；因此误拒答和检索失败会同时压低四项指标，需要结合「可回答题误拒答」一节一起读。",
         "- 延迟只统计 RAG 回答阶段（CPU 本地模型 + rerank 配置会影响结果），不含 RAGAS 裁判调用。",
         "- 检索上下文取完整父块文本，长上下文可能影响裁判的判断；不同题面的上下文长度也不一致。",
         "- 自动报告的低分案例用于定位线索，需要结合完整回答和上下文人工复核原因。",
     ]
+    if not generation.get("rerank_enabled"):
+        lines.append(
+            "- 本次运行关闭了 rerank（--no-rerank），与 Docker 生产默认配置不同；内存耗尽风险来自同时加载 BGE-M3 与 reranker。"
+        )
     return "\n".join(lines) + "\n"
 
 

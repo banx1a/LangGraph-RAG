@@ -2,9 +2,9 @@
 
 ![CI](../../actions/workflows/ci.yml/badge.svg?branch=main)
 
-一个面向校园制度、实验室安全与开源教材的文档问答项目：用 **LangGraph** 将「问题路由 → 查询改写 → 混合检索 → 文档评分 → 生成 / 拒答」组织为状态图，支持多轮会话、引用溯源、Docker 部署，并配有 40 题检索消融评测与 CI。
+一个面向校园制度、实验室安全与开源教材的文档问答项目：用 **LangGraph** 将「问题路由 → 查询改写 → 混合检索 → 文档评分 → 生成 / 拒答」组织为状态图，支持多轮会话、引用溯源、Docker 部署，并配有 40 题检索消融评测、RAGAS 答案层评测、结构化日志与 CI。
 
-> 项目从 v0 的最小 RAG 逐步迭代到 v4，v3 的检索结果与 API 契约冻结在 [docs/eval/v3_baseline.md](docs/eval/v3_baseline.md)，v4 在不改动检索评测逻辑的前提下增加了问题路由、自动化测试、CI 与一键初始化。
+> 项目从 v0 的最小 RAG 逐步迭代到 v5，v3 的检索结果与 API 契约冻结在 [docs/eval/v3_baseline.md](docs/eval/v3_baseline.md)，v4 在不改动检索评测逻辑的前提下增加了问题路由、自动化测试、CI 与一键初始化；v5-p1 增加结构化可观测性与 RAGAS 答案层评测。
 
 ## 功能
 
@@ -14,7 +14,8 @@
 - **混合检索**：BGE-M3 dense 向量 + jieba / BM25 关键词检索，RRF 融合后父块去重，再交给 `bge-reranker-v2-m3` 重排；重排失败时自动回退到 RRF。
 - **引用溯源**：回答携带来源文件、1-based 页码、分类与片段；无答案时明确拒答。
 - **多轮会话**：LangGraph SQLite checkpointer 按 `session_id` 隔离会话，Prompt 中保留最近 3 轮历史。
-- **工程化**：FastAPI + Swagger、Docker Compose、30 个 pytest 测试、GitHub Actions CI、一键初始化脚本。
+- **工程化**：FastAPI + Swagger、Docker Compose、36 个 pytest 测试、GitHub Actions CI、一键初始化脚本。
+- **可观测性**：`X-Request-ID` 贯穿请求与日志；JSON 结构化日志记录 route / retry / 延迟 / 节点 trace；错误响应只返回通用信息和 request_id，不泄漏内部异常。
 
 ## 架构
 
@@ -206,7 +207,7 @@ $resp | ConvertTo-Json -Depth 5
 python -m pytest
 ```
 
-当前共 30 个测试，覆盖分块元数据与确定性、BM25、RRF、混合检索父块还原、重排失败回退、图的条件边与评分容错、路由分流与回退、引用构建、API 契约与应用生命周期、初始化脚本的目录检查/同步/`.env` 保护等。测试不调用真实 LLM，也不要求本地存在模型文件。
+当前共 36 个测试，覆盖分块元数据与确定性、BM25、RRF、混合检索父块还原、重排失败回退、图的条件边与评分容错、路由分流与回退、引用构建、API 契约与应用生命周期、请求 ID / JSON 日志 / 敏感信息脱敏 / 节点 trace、初始化脚本的目录检查/同步/`.env` 保护等。测试不调用真实 LLM，也不要求本地存在模型文件。
 
 CI 配置在 [.github/workflows/ci.yml](.github/workflows/ci.yml)：push 到 `main` / `v4` 和 Pull Request 时，在 Ubuntu + Python 3.11 上安装 CPU 版 PyTorch，再运行完整 pytest。
 
@@ -235,7 +236,22 @@ python -m eval.run_eval
 - 按朴素等权 RRF 融合时指标低于单独 BM25，说明在这个小语料上融合权重需要校准；不能假设「混合一定更好」。
 - reranker 将 Page Recall@5 从 0.571 提到 0.600、Page MRR 从 0.500 提到 0.567，但 CPU 单次增量 P95 约 4.3 秒，端到端延迟并不理想。
 - **重要 caveat**：rrf / rerank 的 P95 是在预先算好的 dense 和 BM25 候选上测得的增量，不是端到端响应时间；File Recall@5 已经饱和（0.857），且样本只有 40 题，不应把这组数字外推为大语料结论。
-- 目前评测只衡量检索层，不代表最终回答的事实正确率；答案层评测（如 RAGAS）是后续工作。
+- 这一节只衡量检索层，不代表最终回答的事实正确率；答案层结果见下一节 RAGAS 评测。
+
+## 答案层评测（RAGAS）
+
+在同样的 40 题上接入 RAGAS 0.4.4：35 道可回答题用 RAGAS 四指标打分，5 道无答案题单独统计拒答率。裁判 LLM 为 `deepseek-chat`（temperature=0），裁判 Embedding 为本地 BGE-M3。2026-12-15 全量运行使用 `--no-rerank`（8GB 内存机器上同时加载 BGE-M3 与 reranker 内存不足），生产 Docker 配置默认开启 rerank。
+
+| 指标 | 均值 | 有效样本 |
+|---|---:|---:|
+| Faithfulness | 0.5944 | 33（2 个裁判输出超长，均值不计入） |
+| AnswerRelevancy | 0.4995 | 35 |
+| ContextPrecisionWithReference | 0.4833 | 35 |
+| ContextRecall | 0.5289 | 35 |
+
+同时统计了可回答题的误拒答：**17/35（48.57%）被拒答**，仅 18 道给出了非拒答回答；无答案题正确拒答 5/5。这次低分主要不是「模型幻觉」，而是检索/文档评分没有把答案送进上下文：例如复旦汇编「第 11 项」没有命中目录页，Think Python 的列表/元组问题召回了安全题库页面，GB/T 45654 只命中封面和参考文献。完整配置、逐题数据、低分案例和人工复核见 [docs/eval/v4_ragas.md](docs/eval/v4_ragas.md)；这组结果把「可回答题误拒答率」暴露为下一步最值得修的指标。
+
+评测依赖单独放在 [requirements-eval.txt](requirements-eval.txt)，不进入 API 镜像和 CI；完整逐题回答缓存与 RAGAS 产物已在 `.gitignore` 中排除。
 
 ## 项目结构
 
@@ -243,6 +259,7 @@ python -m eval.run_eval
 app/
   api.py            FastAPI /health、/chat，UTF-8 JSON 响应
   graph.py          LangGraph 状态图：路由、改写、生成、评分、重试
+  observability.py  请求 ID、JSON 日志、脱敏与节点 trace
   prompts.py        ROUTE / REWRITE / GRADE / GENERATE / DIRECT 提示词
   state.py          RAGState 与结构化的 RouteResult / GradeResult
   retriever.py      dense + BM25、RRF 融合、父块去重、rerank
@@ -257,13 +274,16 @@ app/
 scripts/init_project.py   一键检查、构建、同步 storage
 tests/                      单元测试与 API 测试
 eval/                       40 题数据集与消融脚本
+  eval/run_ragas.py          RAGAS 答案层评测脚本（本地评测环境使用）
 docs/eval/v3_baseline.md    冻结的 v3 检索与 API 基线
+docs/eval/v4_ragas.md       RAGAS 答案层评测报告
 data/README.md              需要自备的 5 篇 PDF 清单
 .github/workflows/ci.yml    GitHub Actions CI
+requirements-eval.txt       RAGAS 评测依赖（不进入 API 镜像/CI）
 Dockerfile / docker-compose.yml / DOCKER.md
 ```
 
-`data/*.pdf`、`storage/`、`qdrant_db/`、`parent_store.sqlite3`、`bm25_corpus.jsonl`、`.env`、`eval/reports/` 都已在 `.gitignore` 中排除。
+`data/*.pdf`、`storage/`、`qdrant_db/`、`parent_store.sqlite3`、`bm25_corpus.jsonl`、`.env`、`eval/reports/`、`eval/ragas_samples.jsonl`、`eval/ragas_checkpoints.sqlite3`、`.venv-eval/` 都已在 `.gitignore` 中排除。
 
 ## 设计取舍
 
@@ -276,9 +296,9 @@ Dockerfile / docker-compose.yml / DOCKER.md
 ## 已知限制与下一步
 
 - 没有前端页面，目前通过 Swagger / PowerShell / 任意 HTTP 客户端调用；可加 Gradio 或 Streamlit。
-- 只有检索指标，没有答案正确率评测；下一步可接入 RAGAS 做 Faithfulness / Answer Relevancy 评估。
+- 已接入 RAGAS 答案层评测，但当前可回答题误拒答率偏高（17/35）；下一步优先修检索/文档评分（跨文档召回、目录页、RRF 权重），并在内存充足的机器上补跑带 rerank 的对照评测。
 - Qdrant local 是单实例单进程；如需并发或生产部署，迁移到 Qdrant Server 并重新评估并发与多 worker。
-- 缺少鉴权、限流、结构化日志与追踪；可以在使用自定义域名或公网部署前补上。
+- 鉴权与限流仍缺失；已有请求 ID、结构化日志与节点 trace，但还没有集中式指标/追踪后端（可接 LangSmith / Prometheus）。
 - reranker 在 CPU 上较慢，可评估 GPU、ONNX 量化或更小的重排模型。
 - 语料仅 5 篇、40 题，评测结论只适用于该小样本场景。
 
@@ -291,5 +311,6 @@ Dockerfile / docker-compose.yml / DOCKER.md
 | v2 | 父子分块、BM25 + dense + RRF、bge-reranker、40 题消融评测 |
 | v3 | FastAPI、SQLite checkpointer 多轮会话、Docker Compose，冻结基线 `v3.0` |
 | v4 | 问题路由（rag / chat / meta）、pytest、CI、一键初始化、根 README |
+| v5-p1 | 结构化可观测性（请求 ID、JSON 日志、node trace）与 RAGAS 答案层评测 |
 
-当前分支为 `v4`，基线标签为 `v3.0`。
+当前分支为 `v5-p1`，基线标签为 `v3.0`。
