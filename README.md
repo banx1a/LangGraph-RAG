@@ -14,7 +14,7 @@
 - **混合检索**：BGE-M3 dense 向量 + jieba / BM25 关键词检索，RRF 融合后父块去重，再交给 `bge-reranker-v2-m3` 重排；重排失败时自动回退到 RRF。
 - **引用溯源**：回答携带来源文件、1-based 页码、分类与片段；无答案时明确拒答。
 - **多轮会话**：LangGraph SQLite checkpointer 按 `session_id` 隔离会话，Prompt 中保留最近 3 轮历史。
-- **工程化**：FastAPI + Swagger、Docker Compose、29 个 pytest 测试、GitHub Actions CI、一键初始化脚本。
+- **工程化**：FastAPI + Swagger、Docker Compose、30 个 pytest 测试、GitHub Actions CI、一键初始化脚本。
 
 ## 架构
 
