@@ -59,3 +59,39 @@ GENERATE_PROMPT = ChatPromptTemplate.from_messages(
         ),
     ]
 )
+
+
+ROUTE_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "你是问题路由器。根据最近对话和当前问题，只做三选一：\n"
+            "rag：问题需要查询知识库才能回答；\n"
+            "chat：问候、寒暄、感谢或不需要知识库的闲聊；\n"
+            "meta：用户在问对话本身，例如“我刚才问了什么”“上一轮你回答了什么”。\n"
+            "不确定时选 rag。只输出路由结果，不要回答用户问题。",
+        ),
+        (
+            "human",
+            "最近对话：\n{history}\n\n当前问题：{question}\n\n请判断路由。",
+        ),
+    ]
+)
+
+
+DIRECT_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "你是对话助手。当前不需要检索知识库。"
+            "如果用户是在问对话本身（meta），只根据最近对话回答；"
+            "history 为空就如实说明还没有对话记录，不要编造。"
+            "如果是问候或闲聊（chat），自然回应即可。"
+            "不要声称查过资料，不要引用不存在的来源。",
+        ),
+        (
+            "human",
+            "最近对话：\n{history}\n\n用户当前问题：{question}\n\n请直接回答：",
+        ),
+    ]
+)

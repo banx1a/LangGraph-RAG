@@ -1,12 +1,18 @@
 from functools import lru_cache
-from pathlib import Path
 
 from langgraph.graph import StateGraph, START, END
 
 from app import config, checkpointer
 from app.llm import get_llm
-from app.prompts import REWRITE_PROMPT, GRADE_PROMPT, GENERATE_PROMPT
-from app.state import RAGState, GradeResult
+from app.prompts import (
+    REWRITE_PROMPT,
+    GRADE_PROMPT,
+    GENERATE_PROMPT,
+    ROUTE_PROMPT,
+    DIRECT_PROMPT,
+)
+from app.state import RAGState, GradeResult, RouteResult
+from app.sources import source_name
 from app.store import get_store
 from app.retriever import hybrid_search
 from app.checkpointer import get_checkpointer
@@ -26,7 +32,7 @@ def _content_to_text(content) -> str:
 
 
 def _source_name(doc) -> str:
-    return Path(doc.metadata.get("source", "unknown")).name
+    return source_name(doc.metadata.get("source"))
 
 
 def _page_number(doc) -> int:
@@ -75,6 +81,69 @@ def _format_history(history) -> str:
 @lru_cache(maxsize=1)
 def get_grader():
     return get_llm().with_structured_output(GradeResult)
+
+
+@lru_cache(maxsize=1)
+def get_router():
+    return get_llm().with_structured_output(RouteResult)
+
+
+def route_question(state: RAGState):
+    question = state["question"]
+    history_text = _format_history(state.get("history", []))
+
+    try:
+        result = get_router().invoke(
+            ROUTE_PROMPT.format_messages(
+                question=question,
+                history=history_text,
+            )
+        )
+        if isinstance(result, dict):
+            route = str(result.get("route", "rag")).strip().lower()
+            reason = str(result.get("reason", ""))
+        else:
+            route = str(getattr(result, "route", "rag")).strip().lower()
+            reason = str(getattr(result, "reason", ""))
+
+        if route not in {"rag", "chat", "meta"}:
+            route = "rag"
+            reason = reason or "invalid route, fallback to rag"
+    except Exception as exc:
+        print(f"[route] 路由失败，回退到 rag：{exc}")
+        route = "rag"
+        reason = f"route failed: {exc}"
+
+    return {
+        "route": route,
+        "route_reason": reason,
+    }
+
+
+def route_after_question(state: RAGState):
+    if state.get("route") in {"chat", "meta"}:
+        return "direct_answer"
+    return "rewrite"
+
+
+def direct_answer(state: RAGState):
+    history_text = _format_history(state.get("history", []))
+
+    try:
+        response = get_llm().invoke(
+            DIRECT_PROMPT.format_messages(
+                question=state["question"],
+                history=history_text,
+            )
+        )
+        answer = _content_to_text(response.content).strip()
+    except Exception as exc:
+        print(f"[direct_answer] 失败：{exc}")
+        answer = "抱歉，我暂时无法回答，请稍后再试。"
+
+    return {
+        "answer": answer or "抱歉，我暂时无法回答，请稍后再试。"
+    }
 
 
 def rewrite_query(state: RAGState):
@@ -196,13 +265,23 @@ def route_after_grade(state: RAGState):
 def build_graph():
     builder = StateGraph(RAGState)
 
+    builder.add_node("route_question", route_question)
+    builder.add_node("direct_answer", direct_answer)
     builder.add_node("rewrite", rewrite_query)
     builder.add_node("retrieve", retrieve)
     builder.add_node("grade", grade_documents)
     builder.add_node("generate", generate)
     builder.add_node("no_answer", no_answer)
 
-    builder.add_edge(START, "rewrite")
+    builder.add_edge(START, "route_question")
+    builder.add_conditional_edges(
+        "route_question",
+        route_after_question,
+        {
+            "rewrite": "rewrite",
+            "direct_answer": "direct_answer",
+        },
+    )
     builder.add_edge("rewrite", "retrieve")
     builder.add_edge("retrieve", "grade")
 
@@ -218,6 +297,7 @@ def build_graph():
 
     builder.add_edge("generate", END)
     builder.add_edge("no_answer", END)
+    builder.add_edge("direct_answer", END)
 
     return builder.compile(checkpointer = get_checkpointer())
 
@@ -241,6 +321,8 @@ def ask(question: str, thread_id: str = "default"):
         "max_retries": config.MAX_RETRIES,
         "grade_reason": "",
         "history": history,
+        "route": "",
+        "route_reason": "",
     }
 
     result = graph.invoke(initial_state, config=cfg)

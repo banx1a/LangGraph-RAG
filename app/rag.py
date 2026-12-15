@@ -5,10 +5,10 @@
 #→ 拼接带 [1][2] 的 context
 #→ 调 DeepSeek
 # → 返回 answer + 来源 docs
-from pathlib import Path
 from langchain_core.messages import SystemMessage, HumanMessage
 from app import config
 from app.llm import get_llm
+from app.sources import source_name
 from app.store import get_store
 
 
@@ -30,7 +30,7 @@ def _page_number(doc) -> int:
 
 
 def _source_name(doc) -> str:
-    return Path(doc.metadata.get("source", "unknown")).name
+    return source_name(doc.metadata.get("source"))
 
 
 def format_context(docs) -> str:

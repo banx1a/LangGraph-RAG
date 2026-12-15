@@ -1,0 +1,295 @@
+# 基于 LangGraph 的 Agentic RAG 文档问答系统
+
+![CI](../../actions/workflows/ci.yml/badge.svg?branch=main)
+
+一个面向校园制度、实验室安全与开源教材的文档问答项目：用 **LangGraph** 将「问题路由 → 查询改写 → 混合检索 → 文档评分 → 生成 / 拒答」组织为状态图，支持多轮会话、引用溯源、Docker 部署，并配有 40 题检索消融评测与 CI。
+
+> 项目从 v0 的最小 RAG 逐步迭代到 v4，v3 的检索结果与 API 契约冻结在 [docs/eval/v3_baseline.md](docs/eval/v3_baseline.md)，v4 在不改动检索评测逻辑的前提下增加了问题路由、自动化测试、CI 与一键初始化。
+
+## 功能
+
+- **问题路由**：先用结构化输出把问题分为 `rag` / `chat` / `meta`。闲聊不检索；「我刚才问了什么？」这类元问题直接根据会话历史回答，不再被误判成「资料中未找到」。
+- **Agentic RAG 闭环**：`rewrite → retrieve → grade → generate/no_answer`。文档不相关时改写查询重试，最多两轮检索，避免无限循环。
+- **父子分块**：子块 500 字 / 重叠 100 用于检索，父块 2000 字 / 重叠 200 用于生成，兼顾命中精度和上下文完整性。
+- **混合检索**：BGE-M3 dense 向量 + jieba / BM25 关键词检索，RRF 融合后父块去重，再交给 `bge-reranker-v2-m3` 重排；重排失败时自动回退到 RRF。
+- **引用溯源**：回答携带来源文件、1-based 页码、分类与片段；无答案时明确拒答。
+- **多轮会话**：LangGraph SQLite checkpointer 按 `session_id` 隔离会话，Prompt 中保留最近 3 轮历史。
+- **工程化**：FastAPI + Swagger、Docker Compose、29 个 pytest 测试、GitHub Actions CI、一键初始化脚本。
+
+## 架构
+
+```mermaid
+flowchart TD
+    API[FastAPI POST /chat] --> GRAPH[LangGraph StateGraph]
+    GRAPH --> ROUTE[route_question]
+    ROUTE -->|chat / meta| DIRECT[direct_answer]
+    ROUTE -->|rag| REWRITE[rewrite_query]
+    REWRITE --> HYBRID[hybrid_search]
+    HYBRID --> DENSE[(Qdrant + BGE-M3)]
+    HYBRID --> BM25[(jieba + BM25)]
+    DENSE --> FUSION[RRF 融合 → 父块还原 → rerank]
+    BM25 --> FUSION
+    FUSION --> GRADE[grade_documents]
+    GRADE -->|相关| GEN[generate]
+    GRADE -->|不相关且未达上限| REWRITE
+    GRADE -->|达到上限| NA[no_answer]
+    DIRECT --> OUT[回答 + route + citations]
+    GEN --> OUT
+    NA --> OUT
+```
+
+多轮状态由 SQLite checkpointer 持久化，容器重启后同一 `session_id` 仍能继续对话。
+
+## 技术栈
+
+| 方向 | 选型 |
+|---|---|
+| 编排 | LangGraph 1.2 `StateGraph`、条件边、SQLite checkpointer |
+| 模型调用 | LangChain 1.4、DeepSeek（也支持 Ollama） |
+| 向量检索 | Qdrant local、`BAAI/bge-m3`（1024 维，COSINE） |
+| 关键词检索 | jieba、rank-bm25 |
+| 重排 | `BAAI/bge-reranker-v2-m3`（CPU CrossEncoder） |
+| 存储 | SQLite（父块 + 会话）、Qdrant 本地文件 |
+| 服务 | FastAPI、uvicorn、Pydantic |
+| 工程化 | pytest、GitHub Actions、Docker Compose、Python 3.11 |
+
+## 快速开始
+
+### 1. 准备环境
+
+推荐 Python 3.11（与 Docker/CI 一致）；本项目本地也在 Python 3.13 下验证过。
+
+```powershell
+git clone <你的仓库地址>
+cd Langgraph-Rag
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.15.0+cpu"
+python -m pip install -r requirements-dev.txt
+```
+
+### 2. 下载本地模型
+
+项目已配置为**离线加载本地模型**，不依赖运行时访问 HuggingFace。可以用 ModelScope（或 HuggingFace）下载，例如：
+
+```powershell
+python -m pip install modelscope
+modelscope download --model BAAI/bge-m3 --local_dir D:/models/bge-m3
+modelscope download --model BAAI/bge-reranker-v2-m3 --local_dir D:/models/bge-reranker-v2-m3
+```
+
+两个模型合计约 4.5GB。如果只想先跑通流程，可以只下载 BGE-M3，并在 `.env` 中设置 `RERANK_ENABLED=false`（检索退化为 RRF，不经过重排）。
+
+### 3. 准备 PDF 语料
+
+把 5 篇 PDF 放进 `data/`，文件名需与 [data/README.md](data/README.md) 中列出的名称一致。原始 PDF 不随仓库提交；消融评测的题目标注依赖这 5 篇文档。
+
+### 4. 配置 `.env`
+
+先复制模板：
+
+```powershell
+Copy-Item .env.example .env
+```
+
+然后编辑 `.env`（不要把真实 key 提交到 Git）：
+
+```dotenv
+LLM_PROVIDER=deepseek
+LLM_MODEL=deepseek-flash
+DEEPSEEK_API_KEY=sk-your-key-here
+DEEPSEEK_BASE_URL=https://api.deepseek.com
+
+DENSE_MODEL=D:/models/bge-m3
+RERANK_MODEL=D:/models/bge-reranker-v2-m3
+RERANK_ENABLED=true
+```
+
+使用 Ollama 时把 `LLM_PROVIDER` 改为 `ollama`，并填写 `LLM_MODEL`、`OLLAMA_BASE_URL`。
+
+`LLM_MODEL` 请填写你所使用平台支持的模型名：模板里的 `deepseek-flash` 是本项目实测值，DeepSeek 官方 API 也可以填 `deepseek-chat`。
+
+### 5. 一键初始化并启动
+
+```powershell
+python scripts/init_project.py --start
+```
+
+脚本会依次检查 `.env`、PDF、模型路径，缺少索引时执行 `PDF → 父子块 → BM25 → Qdrant` 构建，并把索引同步到 `storage/` 供 Docker 使用。种子语料约 1118 页，BGE-M3 在 CPU 上首次构建索引约需 20 分钟；已有索引会自动复用。
+
+常用参数：
+
+```powershell
+python scripts/init_project.py            # 只初始化和同步索引
+python scripts/init_project.py --reindex  # 强制重建索引
+python scripts/init_project.py --start    # 初始化后启动本地 API
+```
+
+脚本结束后也可以手动启动（Qdrant local 和 SQLite 不支持多进程，必须保持单 worker）：
+
+```powershell
+python -m uvicorn app.api:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+然后打开 Swagger：<http://127.0.0.1:8000/docs>。
+
+### 6. Docker Compose（可选）
+
+Docker 构建只包含代码和依赖，模型、PDF、索引通过 volume 挂载，`.env` 在运行时注入。先确认本地已运行过一次初始化脚本（生成了 `storage/`），把 [docker-compose.yml](docker-compose.yml) 中的模型挂载路径改成你本机的路径，然后：
+
+```powershell
+docker compose up -d --build
+docker compose ps
+```
+
+服务入口同样是 <http://127.0.0.1:8000/docs>。第一次问答需要把 BGE-M3 和 reranker 加载进内存，约 20–25 秒；后续请求复用模型。更详细的构建、排错和内存说明见 [DOCKER.md](DOCKER.md)。
+
+## API 示例
+
+`GET /health` 返回服务状态、集合名和当前 LLM：
+
+```json
+{"status":"ok","collection":"rag_v2_parent_child_bge_m3","model":"deepseek-flash"}
+```
+
+`POST /chat` 请求体：
+
+```json
+{"session_id":"demo","question":"实验室发生火灾应该怎么处理？"}
+```
+
+响应字段：
+
+```json
+{
+  "answer": "实验室发生火灾时应先疏散人员并拨打 119……",
+  "citations": [
+    {
+      "index": 1,
+      "source": "09_上海商学院实验室安全手册.pdf",
+      "page": 460,
+      "category": "lab_safety",
+      "snippet": "……"
+    }
+  ],
+  "route": "rag",
+  "query": "实验室火灾处理流程",
+  "retry_count": 1,
+  "latency_ms": 12345
+}
+```
+
+> 以上是结构示例，具体答案、页码与耗时可随语料和模型变化。`page` 是面向用户的 1-based 页码；`citations` 为空表示本次回答没有使用检索文档（如闲聊或元问题）。
+
+Windows PowerShell 发送中文时需显式指定 UTF-8，或直接使用 Swagger：
+
+```powershell
+$body = @{
+  session_id = "demo"
+  question = "实验室发生火灾应该怎么处理？"
+} | ConvertTo-Json
+
+$resp = Invoke-RestMethod `
+  -Uri "http://127.0.0.1:8000/chat" `
+  -Method Post `
+  -ContentType "application/json; charset=utf-8" `
+  -Body $body
+$resp | ConvertTo-Json -Depth 5
+```
+
+同一个 `session_id` 下先问域内问题，再问「我刚才问了什么？」：第二次请求的 `route` 应为 `meta`、`citations` 为空，回答基于 SQLite checkpointer 中的历史；新会话里说「你好」则走 `chat`，同样不触发检索。
+
+## 测试与 CI
+
+```powershell
+python -m pytest
+```
+
+当前共 30 个测试，覆盖分块元数据与确定性、BM25、RRF、混合检索父块还原、重排失败回退、图的条件边与评分容错、路由分流与回退、引用构建、API 契约与应用生命周期、初始化脚本的目录检查/同步/`.env` 保护等。测试不调用真实 LLM，也不要求本地存在模型文件。
+
+CI 配置在 [.github/workflows/ci.yml](.github/workflows/ci.yml)：push 到 `main` / `v4` 和 Pull Request 时，在 Ubuntu + Python 3.11 上安装 CPU 版 PyTorch，再运行完整 pytest。
+
+## 检索消融评测
+
+在 5 篇 PDF（1118 页）上构造 40 道题（35 可回答 + 5 不可回答），`top_k=5`：
+
+| 模式 | File Recall@5 | Page Recall@5 | Page MRR | P95 (ms) |
+|---|---:|---:|---:|---:|
+| dense | 0.686 | 0.457 | 0.353 | 103 |
+| bm25 | 0.857 | 0.571 | 0.500 | 21 |
+| rrf | 0.857 | 0.514 | 0.374 | 11 |
+| rerank | 0.857 | 0.600 | 0.567 | 4339 |
+
+复现命令：
+
+```powershell
+python -m eval.run_eval
+```
+
+评测说明和消融原始输出见 [eval/README.md](eval/README.md)，冻结基线见 [docs/eval/v3_baseline.md](docs/eval/v3_baseline.md)。
+
+结果解读与边界：
+
+- 语料中制度、规范类关键词密度高，BM25 的 Page Recall@5 明显优于 dense；dense 的优势需要靠同义改写类问题体现。
+- 按朴素等权 RRF 融合时指标低于单独 BM25，说明在这个小语料上融合权重需要校准；不能假设「混合一定更好」。
+- reranker 将 Page Recall@5 从 0.571 提到 0.600、Page MRR 从 0.500 提到 0.567，但 CPU 单次增量 P95 约 4.3 秒，端到端延迟并不理想。
+- **重要 caveat**：rrf / rerank 的 P95 是在预先算好的 dense 和 BM25 候选上测得的增量，不是端到端响应时间；File Recall@5 已经饱和（0.857），且样本只有 40 题，不应把这组数字外推为大语料结论。
+- 目前评测只衡量检索层，不代表最终回答的事实正确率；答案层评测（如 RAGAS）是后续工作。
+
+## 项目结构
+
+```text
+app/
+  api.py            FastAPI /health、/chat，UTF-8 JSON 响应
+  graph.py          LangGraph 状态图：路由、改写、生成、评分、重试
+  prompts.py        ROUTE / REWRITE / GRADE / GENERATE / DIRECT 提示词
+  state.py          RAGState 与结构化的 RouteResult / GradeResult
+  retriever.py      dense + BM25、RRF 融合、父块去重、rerank
+  store.py          Qdrant 本地库与 BGE-M3 嵌入
+  reranker.py       CrossEncoder 重排
+  chunker.py        父子分块
+  parent_store.py   父块 SQLite
+  bm25_store.py     jieba + BM25
+  checkpointer.py   SQLite checkpointer
+  ingest_v2.py      PDF → 父子块 → Qdrant / SQLite / BM25
+  rag.py            引用与上下文格式化
+scripts/init_project.py   一键检查、构建、同步 storage
+tests/                      单元测试与 API 测试
+eval/                       40 题数据集与消融脚本
+docs/eval/v3_baseline.md    冻结的 v3 检索与 API 基线
+data/README.md              需要自备的 5 篇 PDF 清单
+.github/workflows/ci.yml    GitHub Actions CI
+Dockerfile / docker-compose.yml / DOCKER.md
+```
+
+`data/*.pdf`、`storage/`、`qdrant_db/`、`parent_store.sqlite3`、`bm25_corpus.jsonl`、`.env`、`eval/reports/` 都已在 `.gitignore` 中排除。
+
+## 设计取舍
+
+- **Qdrant local 而非服务端**：本地文件模式不需要额外容器，适合单机演示和 Windows 开发；代价是只能单进程访问，也限制了多 worker 扩展。
+- **父子块**：只把子块送进向量检索和 BM25，命中后再取父块给 LLM，减少「小片段缺上下文」的问题，同时避免直接检索大块导致语义被稀释。
+- **路由用结构化输出**：LLM 返回 `{route, reason}`，解析失败或非法路由时自动回退到 `rag`，保证最坏情况下仍走原来的检索链路。
+- **本地模型离线加载**：避免每次启动访问网络，也让 Docker 镜像可以保持 2.5GB 左右而不用把 4.5GB 模型打进去。
+- **先做评测再做平台**：在只有 5 篇文档时优先把检索消融、失败回退和测试写清楚，而不是先堆 UI 或接入更大的框架。
+
+## 已知限制与下一步
+
+- 没有前端页面，目前通过 Swagger / PowerShell / 任意 HTTP 客户端调用；可加 Gradio 或 Streamlit。
+- 只有检索指标，没有答案正确率评测；下一步可接入 RAGAS 做 Faithfulness / Answer Relevancy 评估。
+- Qdrant local 是单实例单进程；如需并发或生产部署，迁移到 Qdrant Server 并重新评估并发与多 worker。
+- 缺少鉴权、限流、结构化日志与追踪；可以在使用自定义域名或公网部署前补上。
+- reranker 在 CPU 上较慢，可评估 GPU、ONNX 量化或更小的重排模型。
+- 语料仅 5 篇、40 题，评测结论只适用于该小样本场景。
+
+## 开发过程（v0 → v4）
+
+| 版本 | 内容 |
+|---|---|
+| v0 | PyPDFLoader、RecursiveCharacterTextSplitter、BGE-M3、Qdrant、最小问答 |
+| v1 | LangGraph 改造：查询改写、文档评分、条件重试、拒答 |
+| v2 | 父子分块、BM25 + dense + RRF、bge-reranker、40 题消融评测 |
+| v3 | FastAPI、SQLite checkpointer 多轮会话、Docker Compose，冻结基线 `v3.0` |
+| v4 | 问题路由（rag / chat / meta）、pytest、CI、一键初始化、根 README |
+
+当前分支为 `v4`，基线标签为 `v3.0`。

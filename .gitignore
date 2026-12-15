@@ -11,3 +11,7 @@ parent_store.sqlite3
 bm25_corpus.jsonl
 reports/
 eval/reports/
+.pytest_cache/
+.coverage
+htmlcov/
+.ruff_cache/
