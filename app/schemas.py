@@ -17,6 +17,7 @@ class Citation(BaseModel):
 class ChatResponse(BaseModel):
     answer: str
     citations: list[Citation]
+    route: str
     query: str
     retry_count: int
     latency_ms: int

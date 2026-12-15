@@ -18,7 +18,7 @@ class UTF8JSONResponse(JSONResponse):
 
 app = FastAPI(
     title="LangGraph RAG API",
-    version="3.0.0",
+    version="4.0.0",
     default_response_class=UTF8JSONResponse,
 )
 
@@ -50,6 +50,7 @@ def chat(req: ChatRequest):
     return {
         "answer": answer,
         "citations": citations,
+        "route": state.get("route", "rag"),
         "query": state["query"],
         "retry_count": state["retry_count"],
         "latency_ms": latency_ms,
