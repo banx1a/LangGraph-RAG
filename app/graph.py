@@ -1,5 +1,4 @@
 from functools import lru_cache
-from pathlib import Path
 
 from langgraph.graph import StateGraph, START, END
 
@@ -13,6 +12,7 @@ from app.prompts import (
     DIRECT_PROMPT,
 )
 from app.state import RAGState, GradeResult, RouteResult
+from app.sources import source_name
 from app.store import get_store
 from app.retriever import hybrid_search
 from app.checkpointer import get_checkpointer
@@ -32,7 +32,7 @@ def _content_to_text(content) -> str:
 
 
 def _source_name(doc) -> str:
-    return Path(doc.metadata.get("source", "unknown")).name
+    return source_name(doc.metadata.get("source"))
 
 
 def _page_number(doc) -> int:

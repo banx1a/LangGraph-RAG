@@ -1,10 +1,10 @@
 import hashlib
-from pathlib import Path
 
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from app import config
+from app.sources import source_name
 
 
 SEPARATORS = ["\n\n", "\n", "。", "！", "？", "；", "，", " ", ""]
@@ -48,7 +48,7 @@ def build_parent_child_chunks(docs):
         if not text:
             continue
 
-        source = Path(doc.metadata.get("source", "unknown")).name
+        source = source_name(doc.metadata.get("source"))
         page = int(doc.metadata.get("page", 0))
         category = _infer_category(source)
 

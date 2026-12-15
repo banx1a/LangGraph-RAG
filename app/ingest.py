@@ -5,6 +5,7 @@ from langchain_qdrant import QdrantVectorStore
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from app import config
+from app.sources import source_name
 from app.store import get_embeddings
 
 
@@ -42,7 +43,7 @@ def split_documents(docs):
     chunks = splitter.split_documents(docs)
 
     for i, chunk in enumerate(chunks):
-        source = Path(chunk.metadata.get("source", "unknown")).name
+        source = source_name(chunk.metadata.get("source"))
         chunk.metadata["source"] = source
         chunk.metadata["chunk_id"] = f"{Path(source).stem}-{i:05d}"
         chunk.metadata["category"] = infer_category(source)
