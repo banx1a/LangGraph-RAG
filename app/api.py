@@ -1,4 +1,5 @@
 import time
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
@@ -16,10 +17,17 @@ class UTF8JSONResponse(JSONResponse):
     media_type = "application/json; charset=utf-8"
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    yield
+    close_store()
+
+
 app = FastAPI(
     title="LangGraph RAG API",
     version="4.0.0",
     default_response_class=UTF8JSONResponse,
+    lifespan=lifespan,
 )
 
 
@@ -55,8 +63,3 @@ def chat(req: ChatRequest):
         "retry_count": state["retry_count"],
         "latency_ms": latency_ms,
     }
-
-
-@app.on_event("shutdown")
-def shutdown():
-    close_store()
