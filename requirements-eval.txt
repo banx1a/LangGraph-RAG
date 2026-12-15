@@ -1,0 +1,5 @@
+# Local-only RAGAS evaluation dependencies.
+# Create the eval venv with access to the base app environment, for example:
+#   python -m venv .venv-eval --system-site-packages
+#   .venv-eval/Scripts/python.exe -m pip install -r requirements-eval.txt
+ragas==0.4.4
