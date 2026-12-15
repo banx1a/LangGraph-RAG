@@ -1,0 +1,40 @@
+{"id": "q01", "type": "fact", "question": "学校各级主管实验室的负责人，需在上岗多长时间内接受实验室安全管理培训？", "reference_answer": "1年", "gold_sources": ["09_上海商学院实验室安全手册.pdf"], "gold_pages": [448], "answerable": true}
+{"id": "q02", "type": "fact", "question": "高等学校校园内涉及危化品、病原微生物、放射性同位素、强磁等高危场所，应有什么标识？", "reference_answer": "警示", "gold_sources": ["09_上海商学院实验室安全手册.pdf"], "gold_pages": [448], "answerable": true}
+{"id": "q03", "type": "fact", "question": "评定可燃液体火灾爆炸危险性的主要标志是什么？", "reference_answer": "闪点", "gold_sources": ["09_上海商学院实验室安全手册.pdf"], "gold_pages": [449], "answerable": true}
+{"id": "q04", "type": "fact", "question": "储存易燃物品的仓库，应有怎样的醒目标识？", "reference_answer": "闲人禁止入内", "gold_sources": ["09_上海商学院实验室安全手册.pdf"], "gold_pages": [450], "answerable": true}
+{"id": "q05", "type": "multi_hop", "question": "学校层面和院系层面的实验室安全检查频次分别是什么？", "reference_answer": "学校每年不少于4次；院系每月不少于1次", "gold_sources": ["09_上海商学院实验室安全手册.pdf"], "gold_pages": [453], "answerable": true}
+{"id": "q06", "type": "multi_hop", "question": "安全标志分为哪四类？安全色中的红色表示什么？", "reference_answer": "禁止标志、警告标志、指令标志和提示标志；红色表示禁止、停止", "gold_sources": ["09_上海商学院实验室安全手册.pdf"], "gold_pages": [454], "answerable": true}
+{"id": "q07", "type": "multi_hop", "question": "实验室设备故障导致事故超出控制范围时首先要做什么？实验室电气设备应配备什么保护装置？", "reference_answer": "疏散周围人员并报警；配备空气开关和漏电保护器", "gold_sources": ["09_上海商学院实验室安全手册.pdf"], "gold_pages": [459], "answerable": true}
+{"id": "q08", "type": "fact", "question": "实验人员一般应间隔多久进行健康体检？", "reference_answer": "1年", "gold_sources": ["09_上海商学院实验室安全手册.pdf"], "gold_pages": [460], "answerable": true}
+{"id": "q09", "type": "fact", "question": "设备操作人员“四会”中不包括哪项？", "reference_answer": "会改造", "gold_sources": ["09_上海商学院实验室安全手册.pdf"], "gold_pages": [461], "answerable": true}
+{"id": "q10", "type": "fact", "question": "实验室“三废”包括哪三类物质？", "reference_answer": "废气、废液、固体废物", "gold_sources": ["09_上海商学院实验室安全手册.pdf"], "gold_pages": [466], "answerable": true}
+{"id": "q11", "type": "fact", "question": "清华大学本科生保留入学资格原则上不超过多久？应征入伍的保留到什么时候？", "reference_answer": "原则上不超过两年；应征入伍的保留至退役后两年", "gold_sources": ["01_清华大学本科生学籍管理规定.pdf"], "gold_pages": [1], "answerable": true}
+{"id": "q12", "type": "fact", "question": "新生入学后，学校应在多久内进行复查？", "reference_answer": "3个月内", "gold_sources": ["01_清华大学本科生学籍管理规定.pdf"], "gold_pages": [1], "answerable": true}
+{"id": "q13", "type": "fact", "question": "清华大学本科生最长学习年限是多少？", "reference_answer": "所在专业学制加两年", "gold_sources": ["01_清华大学本科生学籍管理规定.pdf"], "gold_pages": [2], "answerable": true}
+{"id": "q14", "type": "fact", "question": "学生提前毕业应提前多久提出书面申请？", "reference_answer": "提前6个月", "gold_sources": ["01_清华大学本科生学籍管理规定.pdf"], "gold_pages": [2], "answerable": true}
+{"id": "q15", "type": "fact", "question": "清华大学规定，必修和限选课程不合格学分累计达到多少会予以退学处理？", "reference_answer": "20学分", "gold_sources": ["01_清华大学本科生学籍管理规定.pdf"], "gold_pages": [9], "answerable": true}
+{"id": "q16", "type": "fact", "question": "《复旦大学本科生管理规定与实施办法汇编》第3项是什么规定？", "reference_answer": "复旦大学学士学位授予工作细则", "gold_sources": ["03_复旦大学本科生管理规定与实施办法汇编.pdf"], "gold_pages": [4], "answerable": true}
+{"id": "q17", "type": "fact", "question": "《复旦大学本科生管理规定与实施办法汇编》第11项是什么规定？", "reference_answer": "复旦大学本科生补考和重修规定", "gold_sources": ["03_复旦大学本科生管理规定与实施办法汇编.pdf"], "gold_pages": [4], "answerable": true}
+{"id": "q18", "type": "fact", "question": "《复旦大学本科生管理规定与实施办法汇编》第16项是什么规定？", "reference_answer": "复旦大学本科生休学与复学规定", "gold_sources": ["03_复旦大学本科生管理规定与实施办法汇编.pdf"], "gold_pages": [4], "answerable": true}
+{"id": "q19", "type": "fact", "question": "《复旦大学本科生管理规定与实施办法汇编》第17项是什么规定？", "reference_answer": "复旦大学本科生提前毕业规定", "gold_sources": ["03_复旦大学本科生管理规定与实施办法汇编.pdf"], "gold_pages": [4], "answerable": true}
+{"id": "q20", "type": "fact", "question": "《复旦大学本科生管理规定与实施办法汇编》第18项是什么规定？", "reference_answer": "复旦大学本科生延长修业期规定", "gold_sources": ["03_复旦大学本科生管理规定与实施办法汇编.pdf"], "gold_pages": [4], "answerable": true}
+{"id": "q21", "type": "fact", "question": "Python 中列表是可变还是不可变？元组呢？", "reference_answer": "列表可变，元组不可变", "gold_sources": ["11_Think_Python_2e.pdf"], "gold_pages": [111, 137], "answerable": true}
+{"id": "q22", "type": "fact", "question": "Python 中字典是什么类型的映射？键可以是什么类型？", "reference_answer": "字典是键到值的映射，键可以是几乎任意类型", "gold_sources": ["11_Think_Python_2e.pdf"], "gold_pages": [124], "answerable": true}
+{"id": "q23", "type": "fact", "question": "Python 中 None 表示什么？", "reference_answer": "空值，表示没有值或函数没有返回值", "gold_sources": ["11_Think_Python_2e.pdf"], "gold_pages": [45], "answerable": true}
+{"id": "q24", "type": "fact", "question": "Python 中 range 函数通常用来做什么？", "reference_answer": "生成一系列整数，常用于 for 循环", "gold_sources": ["11_Think_Python_2e.pdf"], "gold_pages": [51], "answerable": true}
+{"id": "q25", "type": "fact", "question": "Python 中列表的索引从几开始？", "reference_answer": "从0开始", "gold_sources": ["11_Think_Python_2e.pdf"], "gold_pages": [111], "answerable": true}
+{"id": "q26", "type": "fact", "question": "GB/T 45654—2025 规定了生成式人工智能服务哪些方面的要求？", "reference_answer": "训练数据安全、模型安全、安全措施", "gold_sources": ["16_GBT_45654-2025_生成式人工智能服务安全基本要求.pdf"], "gold_pages": [6], "answerable": true}
+{"id": "q27", "type": "fact", "question": "GB/T 45654—2025 适用于哪些主体？", "reference_answer": "服务提供者，也可为主管部门和第三方评估机构提供参考", "gold_sources": ["16_GBT_45654-2025_生成式人工智能服务安全基本要求.pdf"], "gold_pages": [6], "answerable": true}
+{"id": "q28", "type": "fact", "question": "服务适用未成年人时，标准提出了哪些要求？", "reference_answer": "允许监护人设定防沉迷措施；不提供与民事行为能力不符的付费服务；展示有益未成年人身心健康的内容", "gold_sources": ["16_GBT_45654-2025_生成式人工智能服务安全基本要求.pdf"], "gold_pages": [10], "answerable": true}
+{"id": "q29", "type": "fact", "question": "收集使用者输入信息用于训练时，服务提供者应提供什么？", "reference_answer": "提供关闭输入信息用于训练的方式，并显著告知使用者", "gold_sources": ["16_GBT_45654-2025_生成式人工智能服务安全基本要求.pdf"], "gold_pages": [10], "answerable": true}
+{"id": "q30", "type": "fact", "question": "使用包含个人信息的训练数据前，应取得什么？", "reference_answer": "取得对应个人同意，或符合法律、行政法规规定的其他情形", "gold_sources": ["16_GBT_45654-2025_生成式人工智能服务安全基本要求.pdf"], "gold_pages": [8], "answerable": true}
+{"id": "q31", "type": "summary", "question": "实验室发生火灾时，应急处置的主要步骤有哪些？", "reference_answer": "疏散人员、报警、组织灭火；火势不大时用湿布、灭火毯或砂土，火势过大时拨打119", "gold_sources": ["09_上海商学院实验室安全手册.pdf"], "gold_pages": [459], "answerable": true}
+{"id": "q32", "type": "summary", "question": "清华大学本科生入学与注册阶段有哪些关键时间要求？", "reference_answer": "保留入学资格一般不超过两年；新生入学3个月内复查；秋季缴费后注册；逾期2周未注册视为放弃学籍", "gold_sources": ["01_清华大学本科生学籍管理规定.pdf"], "gold_pages": [1, 2], "answerable": true}
+{"id": "q33", "type": "summary", "question": "《复旦大学本科生管理规定与实施办法汇编》主要包含哪些教学管理规定？", "reference_answer": "学籍管理、学位授予、注册、选课退课、成绩记载、补考重修、休学复学、提前毕业、延长修业期等", "gold_sources": ["03_复旦大学本科生管理规定与实施办法汇编.pdf"], "gold_pages": [4], "answerable": true}
+{"id": "q34", "type": "summary", "question": "请总结 Python 中列表、元组、字典三种数据结构的主要用途。", "reference_answer": "列表用于有序可变序列；元组用于有序不可变序列；字典用于键值映射", "gold_sources": ["11_Think_Python_2e.pdf"], "gold_pages": [111, 124, 137], "answerable": true}
+{"id": "q35", "type": "summary", "question": "GB/T 45654—2025 对生成式人工智能服务提出了哪几类安全要求？", "reference_answer": "训练数据安全、模型安全、安全措施", "gold_sources": ["16_GBT_45654-2025_生成式人工智能服务安全基本要求.pdf"], "gold_pages": [6], "answerable": true}
+{"id": "q36", "type": "unanswerable", "question": "清华大学校长是谁？", "reference_answer": "资料中未找到", "gold_sources": [], "gold_pages": [], "answerable": false}
+{"id": "q37", "type": "unanswerable", "question": "上海商学院校长是谁？", "reference_answer": "资料中未找到", "gold_sources": [], "gold_pages": [], "answerable": false}
+{"id": "q38", "type": "unanswerable", "question": "2026年诺贝尔物理学奖得主是谁？", "reference_answer": "资料中未找到", "gold_sources": [], "gold_pages": [], "answerable": false}
+{"id": "q39", "type": "unanswerable", "question": "复旦大学食堂几点开门？", "reference_answer": "资料中未找到", "gold_sources": [], "gold_pages": [], "answerable": false}
+{"id": "q40", "type": "unanswerable", "question": "BGE-M3 模型有多少亿参数？", "reference_answer": "资料中未找到", "gold_sources": [], "gold_pages": [], "answerable": false}

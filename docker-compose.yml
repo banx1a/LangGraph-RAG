@@ -1,0 +1,64 @@
+name: langgraph-rag
+
+services:
+  rag-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        PIP_INDEX_URL: https://pypi.org/simple
+        TORCH_INDEX_URL: https://download.pytorch.org/whl/cpu
+    image: langgraph-rag:v3
+    container_name: langgraph-rag-v3
+
+    env_file:
+      - .env
+
+    environment:
+      # 容器内路径，不是 Windows 的 D:\...
+      DENSE_MODEL: /models/bge-m3
+      RERANK_MODEL: /models/reranker
+      EMBEDDING_DEVICE: cpu
+      QDRANT_DIR: /app/storage/qdrant_db
+      PARENT_DB: /app/storage/parent_store.sqlite3
+      BM25_CORPUS: /app/storage/bm25_corpus.jsonl
+      CHECKPOINT_DB: /app/storage/checkpoints/checkpoints.sqlite3
+      RERANK_ENABLED: "true"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      TOKENIZERS_PARALLELISM: "false"
+      OMP_NUM_THREADS: "4"
+      TZ: Asia/Shanghai
+
+    ports:
+      - "8000:8000"
+
+    volumes:
+      # 可写：Qdrant 本地库、父子块 SQLite、BM25 语料、LangGraph checkpoint
+      - ./storage:/app/storage
+      # 只读：原始 PDF（需要重新入库时用）
+      - ./data:/app/data:ro
+      # 只读：本地模型，不复制进镜像，避免镜像膨胀到 10GB+
+      - type: bind
+        source: "D:/modelscope/models/BAAI--bge-m3/snapshots/master"
+        target: /models/bge-m3
+        read_only: true
+      - type: bind
+        source: "D:/Reranker"
+        target: /models/reranker
+        read_only: true
+
+    shm_size: "1gb"
+    mem_limit: 7g
+    restart: unless-stopped
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      start_period: 90s
+      retries: 3

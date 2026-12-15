@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+.idea/
+qdrant_db/
+data/*.pdf
+storage/
+checkpoints/
+parent_store.sqlite3
+bm25_corpus.jsonl
+reports/
+eval/reports/

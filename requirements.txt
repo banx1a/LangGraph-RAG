@@ -1,0 +1,30 @@
+# 说明：这些版本是本机已经验证可运行的版本。
+# Docker 构建时也会按这个文件安装，避免“今天能跑、明天重装就坏”。
+
+# LangChain / LangGraph
+langchain==1.4.7
+langchain-community==0.4.2
+langchain-openai==1.8.8
+langchain-ollama==1.2.0
+langchain-huggingface==1.3.0
+langchain-qdrant==1.2.0
+langchain-text-splitters==1.2.0
+langgraph==1.2.17
+langgraph-checkpoint-sqlite==3.2.0
+
+# 向量库 / 本地嵌入 / 重排
+qdrant-client==1.15.1
+sentence-transformers==6.2.0
+
+# PDF / 中文分词 / BM25
+pypdf==6.21.4
+jieba==0.42.1
+rank-bm25==0.2.2
+
+# FastAPI
+fastapi==0.168.0
+uvicorn[standard]==0.56.0
+pydantic==2.14.1
+
+# .env
+python-dotenv==1.2.4
