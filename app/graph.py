@@ -1,8 +1,11 @@
-from functools import lru_cache
+import logging
+from functools import lru_cache, wraps
+from time import perf_counter
 
 from langgraph.graph import StateGraph, START, END
 
 from app import config, checkpointer
+from app.observability import log_event, redact
 from app.llm import get_llm
 from app.prompts import (
     REWRITE_PROMPT,
@@ -16,6 +19,21 @@ from app.sources import source_name
 from app.store import get_store
 from app.retriever import hybrid_search
 from app.checkpointer import get_checkpointer
+
+def traced(name, fn):
+    """包装图节点：执行后把节点名和耗时追加到 state['trace']。"""
+    @wraps(fn)
+    def wrapper(state):
+        start = perf_counter()
+        update = fn(state)
+        elapsed_ms = round((perf_counter() - start) * 1000, 2)
+        trace = list(state.get("trace") or [])
+        trace.append({"node": name, "ms": elapsed_ms})
+        if isinstance(update, dict):
+            return {**update, "trace": trace}
+        return update
+
+    return wrapper
 
 def _content_to_text(content) -> str:
     if isinstance(content, str):
@@ -110,7 +128,13 @@ def route_question(state: RAGState):
             route = "rag"
             reason = reason or "invalid route, fallback to rag"
     except Exception as exc:
-        print(f"[route] 路由失败，回退到 rag：{exc}")
+        log_event(
+            "node_fallback",
+            level=logging.WARNING,
+            node="route_question",
+            error_type=type(exc).__name__,
+            reason=redact(str(exc)),
+        )
         route = "rag"
         reason = f"route failed: {exc}"
 
@@ -138,7 +162,13 @@ def direct_answer(state: RAGState):
         )
         answer = _content_to_text(response.content).strip()
     except Exception as exc:
-        print(f"[direct_answer] 失败：{exc}")
+        log_event(
+            "node_fallback",
+            level=logging.WARNING,
+            node="direct_answer",
+            error_type=type(exc).__name__,
+            reason=redact(str(exc)),
+        )
         answer = "抱歉，我暂时无法回答，请稍后再试。"
 
     return {
@@ -159,7 +189,13 @@ def rewrite_query(state: RAGState):
         )
         query = _content_to_text(response.content).strip()
     except Exception as exc:
-        print(f"[rewrite] 失败，使用原问题：{exc}")
+        log_event(
+            "node_fallback",
+            level=logging.WARNING,
+            node="rewrite",
+            error_type=type(exc).__name__,
+            reason=redact(str(exc)),
+        )
         query = question
 
     if not query:
@@ -215,7 +251,13 @@ def grade_documents(state: RAGState):
 
     except Exception as exc:
         # 评分器失败时不要直接把问题判死，先保留全部文档
-        print(f"[grade] 评分失败，回退到全部文档：{exc}")
+        log_event(
+            "node_fallback",
+            level=logging.WARNING,
+            node="grade",
+            error_type=type(exc).__name__,
+            reason=redact(str(exc)),
+        )
         return {
             "relevant_docs": docs,
             "grade_reason": f"grade failed: {exc}",
@@ -265,13 +307,13 @@ def route_after_grade(state: RAGState):
 def build_graph():
     builder = StateGraph(RAGState)
 
-    builder.add_node("route_question", route_question)
-    builder.add_node("direct_answer", direct_answer)
-    builder.add_node("rewrite", rewrite_query)
-    builder.add_node("retrieve", retrieve)
-    builder.add_node("grade", grade_documents)
-    builder.add_node("generate", generate)
-    builder.add_node("no_answer", no_answer)
+    builder.add_node("route_question", traced("route_question", route_question))
+    builder.add_node("direct_answer", traced("direct_answer", direct_answer))
+    builder.add_node("rewrite", traced("rewrite", rewrite_query))
+    builder.add_node("retrieve", traced("retrieve", retrieve))
+    builder.add_node("grade", traced("grade", grade_documents))
+    builder.add_node("generate", traced("generate", generate))
+    builder.add_node("no_answer", traced("no_answer", no_answer))
 
     builder.add_edge(START, "route_question")
     builder.add_conditional_edges(
@@ -323,6 +365,7 @@ def ask(question: str, thread_id: str = "default"):
         "history": history,
         "route": "",
         "route_reason": "",
+        "trace": [],
     }
 
     result = graph.invoke(initial_state, config=cfg)

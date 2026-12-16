@@ -2,9 +2,9 @@
 
 ![CI](../../actions/workflows/ci.yml/badge.svg?branch=main)
 
-一个面向校园制度、实验室安全与开源教材的文档问答项目：用 **LangGraph** 将「问题路由 → 查询改写 → 混合检索 → 文档评分 → 生成 / 拒答」组织为状态图，支持多轮会话、引用溯源、Docker 部署，并配有 40 题检索消融评测与 CI。
+一个面向校园制度、实验室安全与开源教材的文档问答项目：用 **LangGraph** 将「问题路由 → 查询改写 → 混合检索 → 文档评分 → 生成 / 拒答」组织为状态图，支持多轮会话、引用溯源、Docker 部署、Gradio 前端以及 API Key 鉴权/限流/并发保护，并配有 40 题检索消融评测、RAGAS 答案层评测、结构化日志与 CI。
 
-> 项目从 v0 的最小 RAG 逐步迭代到 v4，v3 的检索结果与 API 契约冻结在 [docs/eval/v3_baseline.md](docs/eval/v3_baseline.md)，v4 在不改动检索评测逻辑的前提下增加了问题路由、自动化测试、CI 与一键初始化。
+> 项目从 v0 的最小 RAG 逐步迭代到 v5，v3 的检索结果与 API 契约冻结在 [docs/eval/v3_baseline.md](docs/eval/v3_baseline.md)，v4 在不改动检索评测逻辑的前提下增加了问题路由、自动化测试、CI 与一键初始化；v5-p1 增加结构化可观测性、RAGAS 答案层评测、Gradio 前端与 API 鉴权/限流/并发保护。
 
 ## 功能
 
@@ -14,13 +14,18 @@
 - **混合检索**：BGE-M3 dense 向量 + jieba / BM25 关键词检索，RRF 融合后父块去重，再交给 `bge-reranker-v2-m3` 重排；重排失败时自动回退到 RRF。
 - **引用溯源**：回答携带来源文件、1-based 页码、分类与片段；无答案时明确拒答。
 - **多轮会话**：LangGraph SQLite checkpointer 按 `session_id` 隔离会话，Prompt 中保留最近 3 轮历史。
-- **工程化**：FastAPI + Swagger、Docker Compose、30 个 pytest 测试、GitHub Actions CI、一键初始化脚本。
+- **工程化**：FastAPI + Swagger、Docker Compose、63 个 pytest 测试、GitHub Actions CI、一键初始化脚本。
+- **可观测性**：`X-Request-ID` 贯穿请求与日志；JSON 结构化日志记录 route / retry / 延迟 / 节点 trace；错误响应只返回通用信息和 request_id，不泄漏内部异常。
+- **Gradio 前端**：独立的薄 HTTP 客户端，支持聊天、多轮会话、新对话、引用面板与本轮检索信息展示；前端不加载模型；API Key 只在 UI 进程服务端读取并随请求发往 FastAPI，不暴露给浏览器。
+- **API 安全**：可选的 `X-API-Key` 鉴权（支持多 Key 与常量时间比较）、按 Key 或客户端 IP 的内存滑动窗口限流、`/chat` 并发信号量保护；429/503 返回 `Retry-After`，鉴权失败与日志均不记录原始 Key。
 
 ## 架构
 
 ```mermaid
 flowchart TD
-    API[FastAPI POST /chat] --> GRAPH[LangGraph StateGraph]
+    UI[Gradio UI :7860] --> API[FastAPI POST /chat]
+    API --> SEC[鉴权 → 限流 → 并发信号量]
+    SEC --> GRAPH[LangGraph StateGraph]
     GRAPH --> ROUTE[route_question]
     ROUTE -->|chat / meta| DIRECT[direct_answer]
     ROUTE -->|rag| REWRITE[rewrite_query]
@@ -38,7 +43,7 @@ flowchart TD
     NA --> OUT
 ```
 
-多轮状态由 SQLite checkpointer 持久化，容器重启后同一 `session_id` 仍能继续对话。
+多轮状态由 SQLite checkpointer 持久化，容器重启后同一 `session_id` 仍能继续对话。鉴权和限流只作用于 `/chat`，`/health` 保持公开。
 
 ## 技术栈
 
@@ -67,7 +72,10 @@ python -m venv .venv
 python -m pip install --upgrade pip
 python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.15.0+cpu"
 python -m pip install -r requirements-dev.txt
+python -m pip install -r requirements-ui.txt
 ```
+
+说明：`requirements-dev.txt` 用于测试，`requirements-ui.txt` 只安装本地 Gradio 前端依赖，不进入 API Docker 镜像和 CI；RAGAS 评测继续使用独立的 `.venv-eval`（见 [requirements-eval.txt](requirements-eval.txt)）。
 
 ### 2. 下载本地模型
 
@@ -104,11 +112,18 @@ DEEPSEEK_BASE_URL=https://api.deepseek.com
 DENSE_MODEL=D:/models/bge-m3
 RERANK_MODEL=D:/models/bge-reranker-v2-m3
 RERANK_ENABLED=true
+
+API_AUTH_ENABLED=false
+API_KEYS=
+RATE_LIMIT_PER_MINUTE=30
+CHAT_MAX_CONCURRENCY=1
 ```
 
 使用 Ollama 时把 `LLM_PROVIDER` 改为 `ollama`，并填写 `LLM_MODEL`、`OLLAMA_BASE_URL`。
 
 `LLM_MODEL` 请填写你所使用平台支持的模型名：模板里的 `deepseek-flash` 是本项目实测值，DeepSeek 官方 API 也可以填 `deepseek-chat`。
+
+启用 API 鉴权：把 `API_AUTH_ENABLED` 设为 `true`，并在 `API_KEYS` 填入一个或多个用英文逗号分隔的 Key；开启鉴权但未配置 Key 时会在启动阶段直接报错，不会放行请求。若同时启动 Gradio，把其中一个 Key 填到 `RAG_API_KEY`（可写在项目根 `.env`，UI 启动时只加载 `RAG_API_KEY` / `RAG_API_URL` / `RAG_REQUEST_TIMEOUT` 白名单变量）。`/health` 始终公开，便于健康检查。
 
 ### 5. 一键初始化并启动
 
@@ -143,7 +158,7 @@ docker compose up -d --build
 docker compose ps
 ```
 
-服务入口同样是 <http://127.0.0.1:8000/docs>。第一次问答需要把 BGE-M3 和 reranker 加载进内存，约 20–25 秒；后续请求复用模型。更详细的构建、排错和内存说明见 [DOCKER.md](DOCKER.md)。
+服务入口同样是 <http://127.0.0.1:8000/docs>。第一次问答需要把 BGE-M3 和 reranker 加载进内存，约 20–25 秒；后续请求复用模型。`docker-compose.yml` 通过 `env_file: .env` 注入鉴权/限流配置，修改 `.env` 或代码后需重启或重建容器。更详细的构建、排错和内存说明见 [DOCKER.md](DOCKER.md)。
 
 ## API 示例
 
@@ -158,6 +173,8 @@ docker compose ps
 ```json
 {"session_id":"demo","question":"实验室发生火灾应该怎么处理？"}
 ```
+
+开启鉴权后，请求还需携带 `X-API-Key: <key>` 请求头；`/health` 不需要鉴权。
 
 响应字段：
 
@@ -200,15 +217,71 @@ $resp | ConvertTo-Json -Depth 5
 
 同一个 `session_id` 下先问域内问题，再问「我刚才问了什么？」：第二次请求的 `route` 应为 `meta`、`citations` 为空，回答基于 SQLite checkpointer 中的历史；新会话里说「你好」则走 `chat`，同样不触发检索。
 
+### 鉴权、限流与并发限制（P1-D）
+
+- **鉴权**：`API_AUTH_ENABLED=true` 时，`/chat` 必须带 `X-API-Key`；缺失或错误统一返回 `401`（`WWW-Authenticate: ApiKey`），`API_KEYS` 支持多个 Key 轮换。`API_AUTH_ENABLED=true` 但 `API_KEYS` 为空时启动失败，接口层也会兜底返回 `503`。
+- **限流**：每个身份每个滑动窗口（60 秒）最多 `RATE_LIMIT_PER_MINUTE` 次请求，默认 30。开启鉴权时按 Key 指纹分桶，关闭鉴权时按客户端 IP 分桶；超限返回 `429`，带 `Retry-After` 和 `X-RateLimit-Limit` / `X-RateLimit-Remaining` / `X-RateLimit-Reset`。
+- **并发**：`/chat` 同时最多执行 `CHAT_MAX_CONCURRENCY` 个请求（默认 1）；槽位被占用时返回 `503` 和 `Retry-After: 5`。这保护的是 CPU 上的 BGE-M3 / reranker 与单进程 Qdrant / SQLite。
+- **输入限制**：`question` 最长 2000 字符，`session_id` 最长 128 字符，超过返回 `422`。
+- **状态边界**：由于 Qdrant local 和 SQLite checkpointer 仍是单进程模式，限流桶和并发信号量也放在进程内；如果以后改为多 worker，需要把限流状态迁到 Redis 等共享存储。
+
+带鉴权的 PowerShell 调用示例：
+
+```powershell
+$headers = @{ "X-API-Key" = $env:RAG_API_KEY }
+$resp = Invoke-RestMethod `
+  -Uri "http://127.0.0.1:8000/chat" `
+  -Method Post `
+  -ContentType "application/json; charset=utf-8" `
+  -Headers $headers `
+  -Body $body
+```
+
+## Gradio 前端（P1-C）
+
+前端代码在 [ui/gradio_app.py](ui/gradio_app.py)，是只通过 HTTP 调用 FastAPI 的薄客户端：不加载 BGE-M3 / reranker，也不直接访问 Qdrant / SQLite，因此不会把 API Key 发到浏览器，也不需要额外配置 CORS。UI 启动时只从项目根 `.env` 加载 `RAG_API_KEY`、`RAG_API_URL`、`RAG_REQUEST_TIMEOUT` 三个白名单变量（进程环境变量优先），不会读取 `DEEPSEEK_API_KEY` 等后端密钥。依赖单独放在 [requirements-ui.txt](requirements-ui.txt)，不进入 API 的 Docker 镜像和 CI。
+
+### 启动
+
+先保持 FastAPI 运行（见上一节，默认 `http://127.0.0.1:8000`），再开一个终端：
+
+```powershell
+.venv\Scripts\Activate.ps1
+python -m pip install -r requirements-ui.txt
+python ui\gradio_app.py
+```
+
+打开 <http://127.0.0.1:7860>。UI 默认只监听 `127.0.0.1`；只有显式设置 `GRADIO_SERVER_NAME=0.0.0.0` 才会对外暴露（请先评估鉴权/反向代理）。`GRADIO_SHARE=true` 可生成 Gradio 公网链接，本地演示不建议默认开启。
+
+常用环境变量：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `RAG_API_URL` | `http://127.0.0.1:8000` | FastAPI 地址；API / UI 分容器部署时可设为如 `http://rag-api:8000` |
+| `RAG_API_KEY` | 空 | 开启 API 鉴权时发送 `X-API-Key`；只在 UI 进程服务端读取，页面不显示；未设置时从项目根 `.env` 白名单加载 |
+| `RAG_REQUEST_TIMEOUT` | `180` | 单次问答等待秒数；首次加载模型可能需要 20–60 秒 |
+| `GRADIO_SERVER_NAME` | `127.0.0.1` | UI 监听地址 |
+| `GRADIO_SERVER_PORT` | `7860` | UI 端口 |
+| `GRADIO_SHARE` | `false` | 是否生成 Gradio 公网链接 |
+
+### 页面行为
+
+- 提问后经 `POST /chat` 得到回答；回答下方和右侧 Accordion 都显示引用来源（文件名、1-based 页码、分类、片段）。
+- 右侧信息面板显示本轮 `route`、改写后的 `query`、`retry_count`、`latency_ms` 与 `X-Request-ID`。
+- 每个浏览器会话用 `gr.State` 保存一个 UUID `session_id`；同一会话支持多轮追问，例如先问「实验室发生火灾应该怎么处理？」再问「我刚才问了什么？」会走 `meta` 且不检索。
+- 点击「🆕 新对话」重置聊天记录并生成新 `session_id`；旧会话历史仍保存在 API 侧 SQLite 中，但不会再被新会话读取。
+- API 未启动、超时、鉴权失败、限流（429）、服务繁忙（503）或返回其他错误时，页面显示中文提示；不显示堆栈，保留原对话并把问题放回输入框。事件用 `trigger_mode="once"` 与 `concurrency_id="rag-api"` 串行化，加载期间不会重复提交。
+- 本地演示环境：`.venv` 安装 Gradio UI，`.venv-eval` 只用于 RAGAS 评测，两个环境不要混用。
+
 ## 测试与 CI
 
 ```powershell
 python -m pytest
 ```
 
-当前共 30 个测试，覆盖分块元数据与确定性、BM25、RRF、混合检索父块还原、重排失败回退、图的条件边与评分容错、路由分流与回退、引用构建、API 契约与应用生命周期、初始化脚本的目录检查/同步/`.env` 保护等。测试不调用真实 LLM，也不要求本地存在模型文件。
+当前共 63 个测试，覆盖分块元数据与确定性、BM25、RRF、混合检索父块还原、重排失败回退、图的条件边与评分容错、路由分流与回退、引用构建、API 契约与应用生命周期、请求 ID / JSON 日志 / 敏感信息脱敏 / 节点 trace、初始化脚本的目录检查/同步/`.env` 保护、API Key 鉴权/限流/并发信号量与请求长度限制，以及 Gradio 薄客户端（`tests/test_ui_client.py` 使用 `httpx.MockTransport`，不需要真实 API 或模型）。测试不调用真实 LLM，也不要求本地存在模型文件。
 
-CI 配置在 [.github/workflows/ci.yml](.github/workflows/ci.yml)：push 到 `main` / `v4` 和 Pull Request 时，在 Ubuntu + Python 3.11 上安装 CPU 版 PyTorch，再运行完整 pytest。
+CI 配置在 [.github/workflows/ci.yml](.github/workflows/ci.yml)：push 到 `main` / `v4` 和 Pull Request 时，在 Ubuntu + Python 3.11 上安装 CPU 版 PyTorch，再运行完整 pytest。Gradio 页面本身不进入 CI（也不安装 Gradio），但轻量 HTTP 客户端测试会随 pytest 一起执行。
 
 ## 检索消融评测
 
@@ -235,14 +308,31 @@ python -m eval.run_eval
 - 按朴素等权 RRF 融合时指标低于单独 BM25，说明在这个小语料上融合权重需要校准；不能假设「混合一定更好」。
 - reranker 将 Page Recall@5 从 0.571 提到 0.600、Page MRR 从 0.500 提到 0.567，但 CPU 单次增量 P95 约 4.3 秒，端到端延迟并不理想。
 - **重要 caveat**：rrf / rerank 的 P95 是在预先算好的 dense 和 BM25 候选上测得的增量，不是端到端响应时间；File Recall@5 已经饱和（0.857），且样本只有 40 题，不应把这组数字外推为大语料结论。
-- 目前评测只衡量检索层，不代表最终回答的事实正确率；答案层评测（如 RAGAS）是后续工作。
+- 这一节只衡量检索层，不代表最终回答的事实正确率；答案层结果见下一节 RAGAS 评测。
+
+## 答案层评测（RAGAS）
+
+在同样的 40 题上接入 RAGAS 0.4.4：35 道可回答题用 RAGAS 四指标打分，5 道无答案题单独统计拒答率。裁判 LLM 为 `deepseek-chat`（temperature=0），裁判 Embedding 为本地 BGE-M3。2026-12-15 全量运行使用 `--no-rerank`（8GB 内存机器上同时加载 BGE-M3 与 reranker 内存不足），生产 Docker 配置默认开启 rerank。
+
+| 指标 | 均值 | 有效样本 |
+|---|---:|---:|
+| Faithfulness | 0.5944 | 33（2 个裁判输出超长，均值不计入） |
+| AnswerRelevancy | 0.4995 | 35 |
+| ContextPrecisionWithReference | 0.4833 | 35 |
+| ContextRecall | 0.5289 | 35 |
+
+同时统计了可回答题的误拒答：**17/35（48.57%）被拒答**，仅 18 道给出了非拒答回答；无答案题正确拒答 5/5。这次低分主要不是「模型幻觉」，而是检索/文档评分没有把答案送进上下文：例如复旦汇编「第 11 项」没有命中目录页，Think Python 的列表/元组问题召回了安全题库页面，GB/T 45654 只命中封面和参考文献。完整配置、逐题数据、低分案例和人工复核见 [docs/eval/v4_ragas.md](docs/eval/v4_ragas.md)；这组结果把「可回答题误拒答率」暴露为下一步最值得修的指标。
+
+评测依赖单独放在 [requirements-eval.txt](requirements-eval.txt)，不进入 API 镜像和 CI；完整逐题回答缓存与 RAGAS 产物已在 `.gitignore` 中排除。
 
 ## 项目结构
 
 ```text
 app/
   api.py            FastAPI /health、/chat，UTF-8 JSON 响应
+  security.py       API Key 鉴权、滑动窗口限流与并发信号量
   graph.py          LangGraph 状态图：路由、改写、生成、评分、重试
+  observability.py  请求 ID、JSON 日志、脱敏与节点 trace
   prompts.py        ROUTE / REWRITE / GRADE / GENERATE / DIRECT 提示词
   state.py          RAGState 与结构化的 RouteResult / GradeResult
   retriever.py      dense + BM25、RRF 融合、父块去重、rerank
@@ -257,13 +347,20 @@ app/
 scripts/init_project.py   一键检查、构建、同步 storage
 tests/                      单元测试与 API 测试
 eval/                       40 题数据集与消融脚本
+  eval/run_ragas.py          RAGAS 答案层评测脚本（本地评测环境使用）
+ui/
+  gradio_app.py             Gradio 前端（薄 HTTP 客户端）
+  api_client.py             调用 FastAPI 与中文错误映射
 docs/eval/v3_baseline.md    冻结的 v3 检索与 API 基线
+docs/eval/v4_ragas.md       RAGAS 答案层评测报告
 data/README.md              需要自备的 5 篇 PDF 清单
 .github/workflows/ci.yml    GitHub Actions CI
+requirements-eval.txt       RAGAS 评测依赖（不进入 API 镜像/CI）
+requirements-ui.txt         Gradio 前端依赖（不进入 API 镜像/CI）
 Dockerfile / docker-compose.yml / DOCKER.md
 ```
 
-`data/*.pdf`、`storage/`、`qdrant_db/`、`parent_store.sqlite3`、`bm25_corpus.jsonl`、`.env`、`eval/reports/` 都已在 `.gitignore` 中排除。
+`data/*.pdf`、`storage/`、`qdrant_db/`、`parent_store.sqlite3`、`bm25_corpus.jsonl`、`.env`、`eval/reports/`、`eval/ragas_samples.jsonl`、`eval/ragas_checkpoints.sqlite3`、`.venv/`、`.venv-eval/` 都已在 `.gitignore` 中排除。
 
 ## 设计取舍
 
@@ -275,14 +372,14 @@ Dockerfile / docker-compose.yml / DOCKER.md
 
 ## 已知限制与下一步
 
-- 没有前端页面，目前通过 Swagger / PowerShell / 任意 HTTP 客户端调用；可加 Gradio 或 Streamlit。
-- 只有检索指标，没有答案正确率评测；下一步可接入 RAGAS 做 Faithfulness / Answer Relevancy 评估。
+- Gradio 前端已完成本地演示（P1-C），但尚未加入 Docker Compose 的独立 UI service，也没有浏览器端自动化测试；当前 UI 不提供流式输出。
+- 已接入 RAGAS 答案层评测，但当前可回答题误拒答率偏高（17/35）；下一步优先修检索/文档评分（跨文档召回、目录页、RRF 权重），并在内存充足的机器上补跑带 rerank 的对照评测。
 - Qdrant local 是单实例单进程；如需并发或生产部署，迁移到 Qdrant Server 并重新评估并发与多 worker。
-- 缺少鉴权、限流、结构化日志与追踪；可以在使用自定义域名或公网部署前补上。
+- 鉴权、限流和并发保护已在单进程内实现；由于 Qdrant local / SQLite 仍是单 worker，限流状态未跨进程共享，迁移 Qdrant Server 多 worker 时需改用 Redis 等共享存储。已有请求 ID、结构化日志与节点 trace，但还没有集中式指标/追踪后端（可接 LangSmith / Prometheus）。
 - reranker 在 CPU 上较慢，可评估 GPU、ONNX 量化或更小的重排模型。
 - 语料仅 5 篇、40 题，评测结论只适用于该小样本场景。
 
-## 开发过程（v0 → v4）
+## 开发过程（v0 → v5）
 
 | 版本 | 内容 |
 |---|---|
@@ -291,5 +388,6 @@ Dockerfile / docker-compose.yml / DOCKER.md
 | v2 | 父子分块、BM25 + dense + RRF、bge-reranker、40 题消融评测 |
 | v3 | FastAPI、SQLite checkpointer 多轮会话、Docker Compose，冻结基线 `v3.0` |
 | v4 | 问题路由（rag / chat / meta）、pytest、CI、一键初始化、根 README |
+| v5-p1 | 结构化可观测性（请求 ID、JSON 日志、node trace）、RAGAS 答案层评测、Gradio 前端（P1-C）、API Key 鉴权/限流/并发保护（P1-D） |
 
-当前分支为 `v4`，基线标签为 `v3.0`。
+当前分支为 `v5-p1`，基线标签为 `v3.0`。

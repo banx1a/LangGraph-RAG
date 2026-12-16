@@ -36,3 +36,4 @@ class RAGState(TypedDict):
     history: list[dict]
     route: str
     route_reason: str
+    trace: list[dict]      # 每个图节点的耗时 trace，供日志与调试使用
