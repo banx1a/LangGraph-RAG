@@ -1,6 +1,10 @@
 """UI 轻量 HTTP 客户端的单元测试（不导入 gradio，不调用真实 API）。"""
 
 import json
+import os
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
 
 import httpx
 import pytest
@@ -10,6 +14,7 @@ from ui.api_client import (
     ask_api,
     get_api_url,
     get_timeout_seconds,
+    load_ui_env,
 )
 
 
@@ -27,6 +32,16 @@ def _handler(status_code=200, payload=None, headers=None):
         )
 
     return handler, captured
+
+
+@contextmanager
+def _temp_env_file(content: str):
+    path = Path(__file__).with_name(f".env.test.{uuid.uuid4().hex}")
+    path.write_text(content, encoding="utf-8")
+    try:
+        yield path
+    finally:
+        path.unlink(missing_ok=True)
 
 
 def test_ask_api_sends_utf8_payload_and_parses_response():
@@ -164,6 +179,46 @@ def test_ask_api_maps_401_to_auth_message():
     assert "鉴权失败" in exc_info.value.message
 
 
+def test_ask_api_maps_429_to_rate_limit_message():
+    handler, _ = _handler(
+        status_code=429,
+        payload={"detail": "请求过于频繁，请稍后重试"},
+        headers={"Retry-After": "12"},
+    )
+
+    with pytest.raises(ApiError) as exc_info:
+        ask_api(
+            "你好",
+            "sess-1",
+            api_url="http://api.local:8000",
+            transport=httpx.MockTransport(handler),
+        )
+
+    assert exc_info.value.status_code == 429
+    assert "12" in exc_info.value.message
+    assert "请求过于频繁" in exc_info.value.message
+
+
+def test_ask_api_maps_503_to_busy_message_without_leaking_key():
+    handler, _ = _handler(
+        status_code=503,
+        payload={"detail": "当前请求较多，服务繁忙，请稍后重试"},
+    )
+
+    with pytest.raises(ApiError) as exc_info:
+        ask_api(
+            "你好",
+            "sess-1",
+            api_url="http://api.local:8000",
+            api_key="secret-key",
+            transport=httpx.MockTransport(handler),
+        )
+
+    assert exc_info.value.status_code == 503
+    assert "服务繁忙" in exc_info.value.message
+    assert "secret-key" not in exc_info.value.message
+
+
 def test_ask_api_handles_invalid_json():
     transport = httpx.MockTransport(
         lambda request: httpx.Response(200, content=b"not json")
@@ -187,3 +242,27 @@ def test_ui_env_helpers_fall_back_on_invalid_values(monkeypatch):
     monkeypatch.setenv("RAG_REQUEST_TIMEOUT", "-5")
     assert get_timeout_seconds() == 180.0
 
+
+def test_load_ui_env_reads_only_ui_whitelist(monkeypatch):
+    for key in ("DEEPSEEK_API_KEY", "RAG_API_KEY", "RAG_API_URL"):
+        monkeypatch.delenv(key, raising=False)
+
+    with _temp_env_file(
+        "DEEPSEEK_API_KEY=do-not-load\n"
+        "RAG_API_KEY='ui-key-from-file'\n"
+        "RAG_API_URL=http://127.0.0.1:9000\n"
+    ) as env_file:
+        load_ui_env(env_file)
+
+    assert os.environ["RAG_API_KEY"] == "ui-key-from-file"
+    assert os.environ["RAG_API_URL"] == "http://127.0.0.1:9000"
+    assert os.environ.get("DEEPSEEK_API_KEY") is None
+
+
+def test_load_ui_env_keeps_existing_process_env(monkeypatch):
+    monkeypatch.setenv("RAG_API_KEY", "from-process")
+
+    with _temp_env_file("RAG_API_KEY=from-file\n") as env_file:
+        load_ui_env(env_file)
+
+    assert os.environ["RAG_API_KEY"] == "from-process"

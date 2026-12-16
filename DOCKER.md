@@ -1,7 +1,7 @@
-# v3 Docker 化说明
+# Docker 部署说明
 
-这份文档对应 v3 的 Step6–Step10：把已经能在本机运行的 FastAPI RAG 服务，
-装进一个 Docker 镜像里，并通过 docker compose 启动。
+这份文档说明如何把已经能在本机运行的 FastAPI RAG 服务装进 Docker 镜像，
+并通过 docker compose 启动；当前配置同时适用于 v5-p1 的鉴权/限流版本。
 
 ## 1. 整体结构
 
@@ -16,13 +16,15 @@ Windows 的 8000 端口
         v
 容器 rag-api
   └─ uvicorn app.api:app --workers 1
-       └─ LangGraph: rewrite -> retrieve -> grade -> generate
-            ├─ Qdrant 本地库      /app/storage/qdrant_db
-            ├─ 父块 SQLite        /app/storage/parent_store.sqlite3
-            ├─ BM25 语料          /app/storage/bm25_corpus.jsonl
-            ├─ LangGraph 会话      /app/storage/checkpoints/checkpoints.sqlite3
-            ├─ BGE-M3              /models/bge-m3（只读挂载）
-            └─ bge-reranker        /models/reranker（只读挂载）
+       ├─ /health（公开）
+       └─ /chat -> 鉴权 -> 限流 -> 并发信号量
+            └─ LangGraph: route_question -> rewrite -> retrieve -> grade -> generate/no_answer
+                 ├─ Qdrant 本地库      /app/storage/qdrant_db
+                 ├─ 父块 SQLite        /app/storage/parent_store.sqlite3
+                 ├─ BM25 语料          /app/storage/bm25_corpus.jsonl
+                 ├─ LangGraph 会话      /app/storage/checkpoints/checkpoints.sqlite3
+                 ├─ BGE-M3              /models/bge-m3（只读挂载）
+                 └─ bge-reranker        /models/reranker（只读挂载）
 ~~~
 
 关键点：
@@ -31,6 +33,7 @@ Windows 的 8000 端口
 - 模型、PDF、Qdrant 索引、SQLite 都不进镜像，运行时用 volume 挂载。
 - 容器内监听 0.0.0.0:8000，宿主机通过 8000:8000 访问。
 - Qdrant 本地模式是单进程文件锁，所以 --workers 1，不能开多 worker。
+- `docker-compose.yml` 通过 `env_file: .env` 注入 API 鉴权和限流配置；镜像内不包含 `.env`。
 
 ## 2. 新增/修改了哪些文件
 
@@ -94,6 +97,26 @@ Uvicorn running on http://0.0.0.0:8000
 说明服务起来了。第一次请求会加载 BGE-M3 和 reranker，CPU 上会比较慢，
 请耐心等待，不要以为卡死。
 
+### 5.1 启用 API 鉴权（可选）
+
+默认 `API_AUTH_ENABLED=false`，本地调试仍可直接请求。要开启鉴权，在项目根 `.env` 增加：
+
+~~~dotenv
+API_AUTH_ENABLED=true
+API_KEYS=key-one,key-two
+RATE_LIMIT_PER_MINUTE=30
+CHAT_MAX_CONCURRENCY=1
+~~~
+
+`API_KEYS` 用英文逗号分隔，至少填一个；留空时服务启动会直接报错。
+修改 `.env` 后需要重建容器让新环境变量生效：
+
+~~~powershell
+docker compose up -d --force-recreate
+~~~
+
+如果同时启动 Gradio 前端，把任一 Key 填到 `RAG_API_KEY` 即可；UI 只在服务端读取它。
+
 ## 6. 验证
 
 ~~~powershell
@@ -128,6 +151,28 @@ Invoke-RestMethod `
   -Method Post `
   -ContentType "application/json; charset=utf-8" `
   -Body $body
+~~~
+
+启用鉴权后，请求需要额外带 `X-API-Key`：
+
+~~~powershell
+$headers = @{ "X-API-Key" = $env:RAG_API_KEY }
+Invoke-RestMethod `
+  -Uri "http://127.0.0.1:8000/chat" `
+  -Method Post `
+  -ContentType "application/json; charset=utf-8" `
+  -Headers $headers `
+  -Body $body
+~~~
+
+`/health` 始终公开。缺失或错误 Key 返回 `401`；超过 `RATE_LIMIT_PER_MINUTE` 返回 `429`；
+并发槽位已满返回 `503`，并带 `Retry-After`。可以用下面的命令确认鉴权已生效：
+
+~~~powershell
+# 不带 Key 应为 401
+curl.exe -i -X POST "http://127.0.0.1:8000/chat" `
+  -H "Content-Type: application/json; charset=utf-8" `
+  -d '{"session_id":"auth-test","question":"你好"}'
 ~~~
 
 > Windows PowerShell 5.1 默认按 Latin-1 发送字符串请求体，中文会变成 `?`。
@@ -210,9 +255,18 @@ BGE-M3 + reranker 在 CPU 上大约需要 4–6GB。Docker Desktop 默认可能�
 docker compose up -d --build
 ~~~
 
+### 8.7 启用鉴权后一直 401，或服务起不来
+
+- 确认请求头名字是 `X-API-Key`，值在 `.env` 的 `API_KEYS` 中；
+- 确认改完 `.env` 后执行过 `docker compose up -d --force-recreate`；
+- 如果日志里出现安全配置错误，检查 `API_AUTH_ENABLED=true` 时 `API_KEYS` 是否为空；
+- 用 `docker compose logs rag-api` 查看启动日志，日志不会打印原始 Key。
+
 ## 9. 安全提醒
 
 - .env 不要提交到 GitHub；.dockerignore 已经排除它。
 - 如果 API Key 曾经出现在公开仓库/截图里，去 DeepSeek 控制台轮换。
+- `API_KEYS` 和 `RAG_API_KEY` 也属于密钥，`.env.example` 只保留占位值；不要把真实 Key 写进 README、截图或提交记录。
+- 限流桶和并发信号量保存在单进程内存中；当前 Qdrant local / SQLite 约束下仍使用 `--workers 1`，多 worker 需要额外的共享限流存储。
 - 这是本地学习项目，容器以 root 运行；生产环境应使用非 root 用户、
   反向代理、HTTPS、密钥管理服务。

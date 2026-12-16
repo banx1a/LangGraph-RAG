@@ -24,9 +24,12 @@ _SK_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b")
 def redact(text: Any) -> str:
     """隐藏日志里可能出现的 API Key、Authorization 等敏感值。"""
     value = "" if text is None else str(text)
-    key = getattr(config, "DEEPSEEK_API_KEY", "")
-    if key:
-        value = value.replace(key, "[REDACTED]")
+    api_keys = getattr(config, "API_KEYS", ()) or ()
+    if isinstance(api_keys, str):
+        api_keys = (api_keys,)
+    for secret in (getattr(config, "DEEPSEEK_API_KEY", ""), *api_keys):
+        if secret:
+            value = value.replace(str(secret), "[REDACTED]")
     value = _SECRET_ASSIGNMENT_RE.sub(r"\1=[REDACTED]", value)
     value = _SK_RE.sub("[REDACTED]", value)
     return value

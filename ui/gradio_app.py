@@ -21,7 +21,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from ui.api_client import ApiError, ChatResult, ask_api
+from ui.api_client import ApiError, ChatResult, ask_api, load_ui_env
 
 logger = logging.getLogger(__name__)
 
@@ -262,7 +262,7 @@ def build_demo() -> gr.Blocks:
                 error_view = gr.Markdown(value="")
 
         gr.Markdown(
-            "> 前端只是 FastAPI 的薄客户端：不加载本地模型、不读取 API Key。"
+            "> 前端只是 FastAPI 的薄客户端：不加载本地模型；API Key 仅在 UI 服务端读取，不会发送到浏览器。"
             "首次知识库问答需要加载模型，可能等待 20–60 秒；"
             "新对话会生成新的 session ID，历史与旧会话隔离。"
         )
@@ -307,6 +307,7 @@ def build_demo() -> gr.Blocks:
 
 
 def main() -> None:
+    load_ui_env()
     logging.basicConfig(
         level=os.getenv("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
@@ -337,4 +338,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

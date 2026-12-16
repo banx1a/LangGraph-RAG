@@ -8,12 +8,16 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Mapping
 
 import httpx
 
 DEFAULT_API_URL = "http://127.0.0.1:8000"
 DEFAULT_TIMEOUT_SECONDS = 180.0
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+UI_ENV_FILE = PROJECT_ROOT / ".env"
+UI_ENV_KEYS = ("RAG_API_KEY", "RAG_API_URL", "RAG_REQUEST_TIMEOUT")
 
 
 class ApiError(Exception):
@@ -34,6 +38,37 @@ class ChatResult:
     retry_count: int = 0
     latency_ms: int = 0
     request_id: str = ""
+
+
+def load_ui_env(path: Path | str | None = None) -> None:
+    """从项目根 .env 只读取 UI 白名单变量；进程环境变量优先。
+
+    UI 只应看到 RAG_API_KEY / RAG_API_URL / RAG_REQUEST_TIMEOUT，
+    不应把 LLM 的 API Key 等后端配置带进前端进程。
+    """
+    file_path = Path(path) if path is not None else UI_ENV_FILE
+    try:
+        lines = file_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].strip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key not in UI_ENV_KEYS or key in os.environ:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        if value:
+            os.environ[key] = value
 
 
 def get_api_url() -> str:
@@ -141,6 +176,14 @@ def ask_api(
             "请求参数不合法，请检查问题内容后重试。",
             status_code=response.status_code,
         )
+    if response.status_code == 429:
+        retry_after = (response.headers.get("Retry-After") or "").strip()
+        message = "请求过于频繁，请稍后重试。"
+        if retry_after.isdigit() and int(retry_after) > 0:
+            message = f"请求过于频繁，请约 {retry_after} 秒后重试。"
+        raise ApiError(message, status_code=response.status_code)
+    if response.status_code == 503:
+        raise ApiError("服务繁忙，请稍后重试。", status_code=response.status_code)
     if response.status_code >= 400:
         message = f"后端返回错误（HTTP {response.status_code}）。"
         detail = _error_detail(response)
@@ -176,4 +219,3 @@ def ask_api(
         latency_ms=_as_int(data.get("latency_ms"), 0),
         request_id=request_id,
     )
-

@@ -74,6 +74,18 @@ def _path_env(name: str, default: Path) -> Path:
     return Path(os.getenv(name, str(default)))
 
 
+def _positive_int_env(name: str, default: int) -> int:
+    raw = os.getenv(name, str(default)).strip()
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise RuntimeError(f"{name} 必须是正整数，当前值：{raw!r}") from exc
+    if value < 1:
+        raise RuntimeError(f"{name} 必须是正整数，当前值：{raw!r}")
+    return value
+
+
+
 DENSE_MODEL = os.getenv(
     "DENSE_MODEL",
     r"D:\modelscope\models\BAAI--bge-m3\snapshots\master",
@@ -91,3 +103,16 @@ CHECKPOINT_DB = _path_env(
 )
 
 RERANK_ENABLED = os.getenv("RERANK_ENABLED", "true").lower() == "true"
+
+API_AUTH_ENABLED = os.getenv("API_AUTH_ENABLED", "false").strip().lower() in {
+    "1", "true", "yes", "on"
+}
+
+API_KEYS = tuple(
+    key.strip()
+    for key in os.getenv("API_KEYS", "").split(",")
+    if key.strip()
+)
+
+RATE_LIMIT_PER_MINUTE = _positive_int_env("RATE_LIMIT_PER_MINUTE", 30)
+CHAT_MAX_CONCURRENCY = _positive_int_env("CHAT_MAX_CONCURRENCY", 1)
