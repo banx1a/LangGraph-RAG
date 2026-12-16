@@ -1,6 +1,6 @@
 from langchain_core.documents import Document
 
-from app.rag import build_citations, format_context
+from app.sources import build_citations, format_context
 
 
 def test_build_citations_uses_one_based_page_and_truncated_snippet():

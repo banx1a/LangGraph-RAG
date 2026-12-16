@@ -22,6 +22,11 @@ def _enable_auth(monkeypatch, keys=(SECRET,)):
     monkeypatch.setattr(config, "API_KEYS", tuple(keys))
 
 
+def _healthy_index(monkeypatch):
+    checks = {"qdrant": True, "parent_db": True, "bm25": True, "manifest": True}
+    monkeypatch.setattr(api, "check_index", lambda **kwargs: checks)
+
+
 class CaptureHandler(logging.Handler):
     def __init__(self):
         super().__init__()
@@ -101,6 +106,7 @@ def test_auth_accepts_any_configured_key(monkeypatch):
 
 def test_health_is_public_and_openapi_documents_api_key(monkeypatch):
     _enable_auth(monkeypatch)
+    _healthy_index(monkeypatch)
     client = TestClient(api.app)
 
     assert client.get("/health").status_code == 200
@@ -133,6 +139,7 @@ def test_lifespan_runs_security_validation(monkeypatch):
     called = []
     monkeypatch.setattr(api, "validate_security_config", lambda: called.append(True))
     monkeypatch.setattr(api, "close_store", lambda: None)
+    _healthy_index(monkeypatch)
 
     with TestClient(api.app) as client:
         assert client.get("/health").status_code == 200
@@ -145,6 +152,10 @@ def test_validate_security_config_accepts_valid_config(monkeypatch):
     monkeypatch.setattr(config, "RATE_LIMIT_PER_MINUTE", 30)
     monkeypatch.setattr(config, "CHAT_MAX_CONCURRENCY", 1)
     security.validate_security_config()
+
+    monkeypatch.setattr(config, "CHAT_MAX_CONCURRENCY", 2)
+    with pytest.raises(RuntimeError, match="CHAT_MAX_CONCURRENCY"):
+        security.validate_security_config()
 
 
 def test_rate_limit_returns_429_with_retry_after(monkeypatch):
@@ -265,3 +276,93 @@ def test_redact_masks_configured_api_keys(monkeypatch):
     assert SECRET not in text
     assert "topsecret" not in text
     assert "[REDACTED]" in text
+
+
+def test_sliding_window_limiter_prunes_expired_buckets_and_caps_size(monkeypatch):
+    clock = {"now": 0.0}
+    monkeypatch.setattr(security.time, "monotonic", lambda: clock["now"])
+    limiter = security.SlidingWindowLimiter(window_seconds=60.0, max_buckets=2)
+
+    limiter.check("a")
+    clock["now"] = 61.0
+    limiter.check("b")
+    assert list(limiter._buckets) == ["a", "b"]
+
+    clock["now"] = 62.0
+    limiter.check("c")
+    assert list(limiter._buckets) == ["b", "c"]
+
+    clock["now"] = 63.0
+    limiter.check("b")
+    assert list(limiter._buckets) == ["c", "b"]
+
+    clock["now"] = 64.0
+    limiter.check("d")
+    assert list(limiter._buckets) == ["b", "d"]
+
+
+def test_sliding_window_limiter_refunds_last_quota(monkeypatch):
+    monkeypatch.setattr(config, "RATE_LIMIT_PER_MINUTE", 1)
+    limiter = security.SlidingWindowLimiter()
+
+    assert limiter.check("x").allowed
+    assert not limiter.check("x").allowed
+
+    limiter.refund_last("x")
+    assert limiter.check("x").allowed
+    limiter.refund_last("unknown")
+
+
+def test_auth_failure_is_rate_limited_by_ip(monkeypatch):
+    _enable_auth(monkeypatch)
+    monkeypatch.setattr(config, "RATE_LIMIT_PER_MINUTE", 2)
+    monkeypatch.setattr(api, "ask", _fake_ask)
+    client = TestClient(api.app)
+    payload = {"session_id": "s1", "question": "你好"}
+
+    for _ in range(2):
+        assert client.post("/chat", json=payload).status_code == 401
+
+    limited = client.post("/chat", json=payload)
+    assert limited.status_code == 429
+    assert limited.json()["detail"] == "请求过于频繁，请稍后重试"
+    assert int(limited.headers["Retry-After"]) >= 1
+    assert limited.headers["X-RateLimit-Limit"] == "2"
+    assert limited.headers["X-RateLimit-Remaining"] == "0"
+
+    # 失败尝试只消耗 IP 的预鉴权桶，不占用正确 Key 的请求配额。
+    ok = client.post("/chat", json=payload, headers={"X-API-Key": SECRET})
+    assert ok.status_code == 200
+
+
+def test_busy_chat_does_not_consume_rate_limit_quota(monkeypatch):
+    monkeypatch.setattr(config, "RATE_LIMIT_PER_MINUTE", 2)
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocking_ask(question, thread_id="default"):
+        started.set()
+        release.wait(timeout=5)
+        return "ok", [], {"query": question, "retry_count": 0, "route": "chat"}
+
+    monkeypatch.setattr(api, "ask", blocking_ask)
+    payload = {"session_id": "s1", "question": "你好"}
+    first = {}
+
+    def first_request():
+        first["response"] = TestClient(api.app).post("/chat", json=payload)
+
+    thread = threading.Thread(target=first_request)
+    thread.start()
+    try:
+        assert started.wait(timeout=5)
+        busy = TestClient(api.app).post("/chat", json=payload)
+        assert busy.status_code == 503
+    finally:
+        release.set()
+        thread.join(timeout=5)
+
+    assert not thread.is_alive()
+    assert first["response"].status_code == 200
+    # 第二个请求没有执行，不应占用 2 次配额；若占用，这里会是 429。
+    assert TestClient(api.app).post("/chat", json=payload).status_code == 200

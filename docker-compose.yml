@@ -8,8 +8,8 @@ services:
       args:
         PIP_INDEX_URL: https://pypi.org/simple
         TORCH_INDEX_URL: https://download.pytorch.org/whl/cpu
-    image: langgraph-rag:v3
-    container_name: langgraph-rag-v3
+    image: langgraph-rag:v5
+    container_name: langgraph-rag-v5
 
     env_file:
       - .env
@@ -40,11 +40,11 @@ services:
       - ./data:/app/data:ro
       # 只读：本地模型，不复制进镜像，避免镜像膨胀到 10GB+
       - type: bind
-        source: "D:/modelscope/models/BAAI--bge-m3/snapshots/master"
+        source: "${BGE_M3_MODEL_PATH:?请先在 .env 设置 BGE_M3_MODEL_PATH}"
         target: /models/bge-m3
         read_only: true
       - type: bind
-        source: "D:/Reranker"
+        source: "${RERANKER_PATH:?请先在 .env 设置 RERANKER_PATH}"
         target: /models/reranker
         read_only: true
 

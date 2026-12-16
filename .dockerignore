@@ -12,6 +12,8 @@ checkpoints
 storage
 parent_store.sqlite3
 bm25_corpus.jsonl
+models
+.index_backup
 reports
 eval
 *.md

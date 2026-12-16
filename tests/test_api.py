@@ -6,10 +6,39 @@ from app import api
 client = TestClient(api.app)
 
 
-def test_health():
+def test_health(monkeypatch):
+    monkeypatch.setattr(
+        api,
+        "check_index",
+        lambda **kwargs: {
+            "qdrant": True,
+            "parent_db": True,
+            "bm25": True,
+            "manifest": True,
+        },
+    )
     r = client.get("/health")
     assert r.status_code == 200
-    assert r.json()["status"] == "ok"
+    data = r.json()
+    assert data["status"] == "ok"
+    assert data["checks"] == {
+        "qdrant": True,
+        "parent_db": True,
+        "bm25": True,
+        "manifest": True,
+    }
+
+
+def test_health_returns_503_when_index_is_incomplete(monkeypatch):
+    checks = {"qdrant": True, "parent_db": True, "bm25": True, "manifest": False}
+    monkeypatch.setattr(api, "check_index", lambda **kwargs: checks)
+
+    r = client.get("/health")
+
+    assert r.status_code == 503
+    data = r.json()
+    assert data["status"] == "unavailable"
+    assert data["checks"] == checks
 
 
 def test_chat(monkeypatch):
@@ -71,9 +100,43 @@ def test_chat_rejects_empty_question():
     assert r.status_code == 422
 
 
+def test_chat_trims_fields_and_rejects_whitespace(monkeypatch):
+    calls = []
+
+    def fake_ask(question, thread_id="default"):
+        calls.append((question, thread_id))
+        return "ok", [], {"query": question, "retry_count": 0, "route": "chat"}
+
+    monkeypatch.setattr(api, "ask", fake_ask)
+
+    for payload in (
+        {"session_id": "test", "question": "   "},
+        {"session_id": "   ", "question": "你好"},
+    ):
+        assert client.post("/chat", json=payload).status_code == 422
+
+    r = client.post(
+        "/chat",
+        json={"session_id": "  s1  ", "question": "  你好  "},
+    )
+
+    assert r.status_code == 200
+    assert calls == [("你好", "s1")]
+
+
 def test_app_lifespan_closes_store(monkeypatch):
     called = []
     monkeypatch.setattr(api, "close_store", lambda: called.append(True))
+    monkeypatch.setattr(
+        api,
+        "check_index",
+        lambda **kwargs: {
+            "qdrant": True,
+            "parent_db": True,
+            "bm25": True,
+            "manifest": True,
+        },
+    )
 
     with TestClient(api.app) as test_client:
         assert test_client.get("/health").status_code == 200

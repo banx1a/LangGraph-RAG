@@ -1,22 +1,22 @@
 import json
+import sys
 import time
 from pathlib import Path
 
-from langchain_core.documents import Document
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from app import config
 from app.bm25_store import bm25_search
-from app.parent_store import get_parent
-from app.reranker import rerank_documents
+from app.reranker import RERANK_DOC_CHARS, rerank_documents
+from app.retriever import restore_parents, rrf_fuse
 from app.store import close_store, get_store_v2
 
-
-QUESTIONS_PATH = Path("eval/questions.jsonl")
-REPORT_JSON = Path("eval/reports/ablation.json")
-REPORT_MD = Path("eval/reports/ablation.md")
+QUESTIONS_PATH = ROOT / "eval" / "questions.jsonl"
+REPORT_JSON = ROOT / "eval" / "reports" / "ablation.json"
+REPORT_MD = ROOT / "eval" / "reports" / "ablation.md"
 TOP_K = 5
-RERANK_CANDIDATES = 8
-RERANK_CHARS = 500
 
 
 def load_questions():
@@ -27,64 +27,6 @@ def load_questions():
             if line:
                 rows.append(json.loads(line))
     return rows
-
-
-def _meta_from_doc(doc):
-    return dict(doc.metadata)
-
-
-def _rrf(dense_metas, sparse_rows, k=60):
-    scores = {}
-    payload = {}
-
-    for rank, meta in enumerate(dense_metas):
-        chunk_id = meta.get("chunk_id")
-        if not chunk_id:
-            continue
-        scores[chunk_id] = scores.get(chunk_id, 0) + 1 / (k + rank + 1)
-        payload[chunk_id] = meta
-
-    for rank, row in enumerate(sparse_rows):
-        chunk_id = row.get("chunk_id")
-        if not chunk_id:
-            continue
-        scores[chunk_id] = scores.get(chunk_id, 0) + 1 / (k + rank + 1)
-        payload.setdefault(chunk_id, row)
-
-    ordered = sorted(scores.items(), key=lambda x: x[1], reverse=True)
-    return [payload[chunk_id] for chunk_id, _ in ordered]
-
-
-def _parent_docs(metas, limit):
-    docs = []
-    seen = set()
-
-    for meta in metas:
-        parent_id = meta.get("parent_id")
-        if not parent_id or parent_id in seen:
-            continue
-        seen.add(parent_id)
-
-        parent = get_parent(parent_id)
-        if not parent:
-            continue
-
-        docs.append(
-            Document(
-                page_content=parent["text"],
-                metadata={
-                    "parent_id": parent_id,
-                    "source": parent["source"],
-                    "page": parent["page"],
-                    "category": parent["category"],
-                },
-            )
-        )
-
-        if len(docs) >= limit:
-            break
-
-    return docs
 
 
 def _page_hit(docs, question):
@@ -156,32 +98,27 @@ def main():
         # 1) dense child
         t0 = time.perf_counter()
         dense_docs = store.similarity_search(q["question"], k=config.DENSE_TOP_K)
-        dense_metas = [_meta_from_doc(d) for d in dense_docs]
-        dense_parents = _parent_docs(dense_metas, TOP_K)
+        dense_metas = [doc.metadata for doc in dense_docs]
+        dense_parents = restore_parents(dense_metas, TOP_K)
         _add_result(stats["dense"], dense_parents, q, (time.perf_counter() - t0) * 1000)
 
         # 2) bm25 child
         t0 = time.perf_counter()
         sparse_rows = bm25_search(q["question"], k=config.BM25_TOP_K)
-        sparse_parents = _parent_docs(sparse_rows, TOP_K)
+        sparse_parents = restore_parents(sparse_rows, TOP_K)
         _add_result(stats["bm25"], sparse_parents, q, (time.perf_counter() - t0) * 1000)
 
         # 3) RRF
         t0 = time.perf_counter()
-        fused = _rrf(dense_metas, sparse_rows, config.RRF_K)
-        rrf_parents = _parent_docs(fused, TOP_K)
+        fused = rrf_fuse(dense_docs, sparse_rows, config.RRF_K)
+        rrf_parents = restore_parents(fused, TOP_K)
         _add_result(stats["rrf"], rrf_parents, q, (time.perf_counter() - t0) * 1000)
 
-        # 4) RRF + parent expansion + rerank
+        # 4) RRF + parent expansion + rerank（与生产 hybrid_search 参数一致）
         t0 = time.perf_counter()
-        candidates = _parent_docs(fused, RERANK_CANDIDATES)
-        # 控制 rerank 输入长度，CPU 上否则会非常慢
-        short_candidates = [
-            Document(page_content=d.page_content[:RERANK_CHARS], metadata=d.metadata)
-            for d in candidates
-        ]
+        candidates = restore_parents(fused, config.FUSION_TOP_K)
         try:
-            reranked = rerank_documents(q["question"], short_candidates, TOP_K)
+            reranked = rerank_documents(q["question"], candidates, TOP_K)
         except Exception as exc:
             print(f"  rerank failed: {exc}")
             reranked = rrf_parents
@@ -194,7 +131,12 @@ def main():
         "n_answerable": len(answerable),
         "n_unanswerable": len(unanswerable),
         "top_k": TOP_K,
-        "note": "page recall uses 0-based PDF page values stored in metadata",
+        "fusion_top_k": config.FUSION_TOP_K,
+        "rerank_doc_chars": RERANK_DOC_CHARS,
+        "note": (
+            "page recall uses 0-based PDF page values stored in metadata; "
+            "rerank uses production rerank_documents with one parent per candidate"
+        ),
         "modes": summary,
     }
 
@@ -211,6 +153,7 @@ def main():
         f"- answerable: {len(answerable)}",
         f"- unanswerable: {len(unanswerable)}",
         f"- top_k: {TOP_K}",
+        f"- rerank candidates: {config.FUSION_TOP_K}; max chars per parent: {RERANK_DOC_CHARS}",
         "- page recall uses 0-based PDF page metadata",
         "",
         "| mode | File Recall@5 | Page Recall@5 | Page MRR | P95 ms |",

@@ -7,9 +7,9 @@ from fastapi.responses import JSONResponse
 
 from app import config
 from app.graph import ask
+from app.index_health import check_index
 from app.observability import (
     configure_logging,
-    get_request_id,
     log_event,
     log_exception,
     new_request_id,
@@ -17,12 +17,13 @@ from app.observability import (
     reset_request_id,
     set_request_id,
 )
-from app.rag import build_citations
+from app.sources import build_citations
 from app.schemas import ChatRequest, ChatResponse
 from app.security import (
     AuthContext,
     acquire_chat_slot,
     enforce_rate_limit,
+    refund_rate_limit,
     release_chat_slot,
     require_api_key,
     validate_security_config,
@@ -47,7 +48,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="LangGraph RAG API",
-    version="4.0.0",
+    version="5.0.0",
     default_response_class=UTF8JSONResponse,
     lifespan=lifespan,
 )
@@ -84,11 +85,24 @@ def _clip(value, limit: int) -> str:
 
 @app.get("/health")
 def health():
-    return {
-        "status": "ok",
+    checks = check_index(
+        qdrant_dir=config.QDRANT_DIR,
+        parent_db=config.PARENT_DB,
+        bm25_corpus=config.BM25_CORPUS,
+        manifest_path=config.INDEX_MANIFEST,
+        collection_name=config.COLLECTION_NAME_V2,
+    )
+    healthy = all(checks.values())
+    payload = {
+        "status": "ok" if healthy else "unavailable",
         "collection": config.COLLECTION_NAME_V2,
         "model": config.LLM_MODEL,
+        "checks": checks,
     }
+    if not healthy:
+        log_event("health_check_failed", level=logging.WARNING, checks=checks)
+        return UTF8JSONResponse(status_code=503, content=payload)
+    return payload
 
 
 @app.post("/chat", response_model=ChatResponse)
@@ -99,15 +113,13 @@ def chat(
     auth: AuthContext = Depends(require_api_key),
 ):
     start = time.perf_counter()
-    request_id = (
-        getattr(request.state, "request_id", None)
-        or get_request_id()
-        or new_request_id()
-    )
+    request_id = request.state.request_id
 
     enforce_rate_limit(auth.identity, response)
 
     if not acquire_chat_slot():
+        # 请求并未执行，不占用本次限流配额。
+        refund_rate_limit(auth.identity)
         log_event(
             "chat_busy",
             level=logging.WARNING,

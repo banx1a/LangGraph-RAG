@@ -25,7 +25,7 @@ from ui.api_client import ApiError, ChatResult, ask_api, load_ui_env
 
 logger = logging.getLogger(__name__)
 
-MAX_QUESTION_CHARS = 1000
+MAX_QUESTION_CHARS = 2000
 DEFAULT_SERVER_NAME = "127.0.0.1"
 DEFAULT_SERVER_PORT = 7860
 

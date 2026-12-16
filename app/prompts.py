@@ -1,4 +1,4 @@
-#三个Prompt分别负责三件事，不让一个Prompt干三件事
+# 五个 Prompt 各负责一件事（路由 / 改写 / 评分 / 生成 / 直接回答），不混用职责
 from langchain_core.prompts import ChatPromptTemplate
 
 

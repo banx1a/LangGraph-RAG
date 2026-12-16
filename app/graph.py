@@ -1,10 +1,17 @@
+'''LangGraph 节点与图构建。
+
+失败策略：route / rewrite / grade / direct_answer / generate 在模型调用失败时
+降级（route 回退到 rag、rewrite 保留原问题、grade 保留全部候选、generate 和
+direct_answer 返回固定兜底回答），并写结构化 node_fallback 日志；检索或存储
+异常不在这里吞掉，由 API 统一记录并返回 500。
+'''
 import logging
 from functools import lru_cache, wraps
 from time import perf_counter
 
 from langgraph.graph import StateGraph, START, END
 
-from app import config, checkpointer
+from app import config
 from app.observability import log_event, redact
 from app.llm import get_llm
 from app.prompts import (
@@ -15,10 +22,12 @@ from app.prompts import (
     DIRECT_PROMPT,
 )
 from app.state import RAGState, GradeResult, RouteResult
-from app.sources import source_name
-from app.store import get_store
+from app.sources import page_number, source_name
 from app.retriever import hybrid_search
 from app.checkpointer import get_checkpointer
+
+DIRECT_FALLBACK_ANSWER = "抱歉，我暂时无法回答，请稍后再试。"
+NO_DOCS_ANSWER = "资料中未找到相关内容。"
 
 def traced(name, fn):
     """包装图节点：执行后把节点名和耗时追加到 state['trace']。"""
@@ -29,9 +38,7 @@ def traced(name, fn):
         elapsed_ms = round((perf_counter() - start) * 1000, 2)
         trace = list(state.get("trace") or [])
         trace.append({"node": name, "ms": elapsed_ms})
-        if isinstance(update, dict):
-            return {**update, "trace": trace}
-        return update
+        return {**update, "trace": trace}
 
     return wrapper
 
@@ -49,22 +56,11 @@ def _content_to_text(content) -> str:
     return str(content)
 
 
-def _source_name(doc) -> str:
-    return source_name(doc.metadata.get("source"))
-
-
-def _page_number(doc) -> int:
-    try:
-        return int(doc.metadata.get("page", 0)) + 1
-    except (TypeError, ValueError):
-        return 0
-
-
 def _format_docs(docs) -> str:
     blocks = []
     for i, doc in enumerate(docs, 1):
         blocks.append(
-            f"[{i}] {_source_name(doc)} 第{_page_number(doc)}页\n"
+            f"[{i}] {source_name(doc.metadata.get('source'))} 第{page_number(doc)}页\n"
             f"{doc.page_content[:config.GRADE_DOC_CHARS]}"
         )
     return "\n\n".join(blocks)
@@ -117,12 +113,8 @@ def route_question(state: RAGState):
                 history=history_text,
             )
         )
-        if isinstance(result, dict):
-            route = str(result.get("route", "rag")).strip().lower()
-            reason = str(result.get("reason", ""))
-        else:
-            route = str(getattr(result, "route", "rag")).strip().lower()
-            reason = str(getattr(result, "reason", ""))
+        route = str(result.route).strip().lower()
+        reason = str(result.reason)
 
         if route not in {"rag", "chat", "meta"}:
             route = "rag"
@@ -169,10 +161,10 @@ def direct_answer(state: RAGState):
             error_type=type(exc).__name__,
             reason=redact(str(exc)),
         )
-        answer = "抱歉，我暂时无法回答，请稍后再试。"
+        answer = DIRECT_FALLBACK_ANSWER
 
     return {
-        "answer": answer or "抱歉，我暂时无法回答，请稍后再试。"
+        "answer": answer or DIRECT_FALLBACK_ANSWER
     }
 
 
@@ -232,12 +224,8 @@ def grade_documents(state: RAGState):
             )
         )
 
-        if isinstance(result, dict):
-            indices = result.get("relevant_indices", [])
-            reason = result.get("reason", "")
-        else:
-            indices = result.relevant_indices
-            reason = result.reason
+        indices = result.relevant_indices
+        reason = result.reason
 
         valid_indices = sorted(
             {i for i in indices if 1 <= i <= len(docs)}
@@ -268,27 +256,38 @@ def generate(state: RAGState):
     docs = state.get("relevant_docs") or state.get("docs", [])
 
     if not docs:
-        return {"answer": "资料中未找到相关内容。"}
+        return {"answer": NO_DOCS_ANSWER}
 
     context = "\n\n".join(
-        f"[{i}] {_source_name(doc)} 第{_page_number(doc)}页\n"
+        f"[{i}] {source_name(doc.metadata.get('source'))} 第{page_number(doc)}页\n"
         f"{doc.page_content}"
         for i, doc in enumerate(docs, 1)
     )
 
-    response = get_llm().invoke(
-        GENERATE_PROMPT.format_messages(
-            context=context,
-            question=state["question"],
-            history=_format_history(state.get("history", [])),
+    try:
+        response = get_llm().invoke(
+            GENERATE_PROMPT.format_messages(
+                context=context,
+                question=state["question"],
+                history=_format_history(state.get("history", [])),
+            )
         )
-    )
+        answer = _content_to_text(response.content).strip()
+    except Exception as exc:
+        log_event(
+            "node_fallback",
+            level=logging.WARNING,
+            node="generate",
+            error_type=type(exc).__name__,
+            reason=redact(str(exc)),
+        )
+        return {"answer": DIRECT_FALLBACK_ANSWER}
 
-    return {"answer": _content_to_text(response.content)}
+    return {"answer": answer or DIRECT_FALLBACK_ANSWER}
 
 
 def no_answer(state: RAGState):
-    return {"answer": "资料中未找到相关内容。"}
+    return {"answer": NO_DOCS_ANSWER}
 
 
 def route_after_grade(state: RAGState):
@@ -341,7 +340,7 @@ def build_graph():
     builder.add_edge("no_answer", END)
     builder.add_edge("direct_answer", END)
 
-    return builder.compile(checkpointer = get_checkpointer())
+    return builder.compile(checkpointer=get_checkpointer())
 
 
 def ask(question: str, thread_id: str = "default"):

@@ -1,11 +1,11 @@
 #!/usr/bin/env python
 """一键初始化 LangGraph RAG 的运行环境。
 
-做四件事：
+做三件事：
 1. 没有 .env 时从 .env.example 生成模板；
 2. 检查 PDF、LLM 配置和本地模型路径；
-3. 缺少索引时构建父子块、BM25 和 Qdrant（已有则复用）；
-4. 把索引同步到 storage/，供 Docker Compose 挂载。
+3. 在 storage/ 下检查索引（Qdrant、父块 SQLite、BM25、manifest），
+   不完整时构建，已有则复用。本地与 Docker Compose 共用这一份索引。
 
 用法：
     python scripts/init_project.py            # 初始化（不启动服务）
@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import Sequence
 
 ROOT = Path(__file__).resolve().parent.parent
-STORAGE_DIRNAME = "storage"
 
 # 直接执行 scripts/init_project.py 时，sys.path[0] 是 scripts/ 而不是项目根；
 # 把项目根加入导入路径，后面的 from app import config 才能工作。
@@ -30,21 +29,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
-def _is_nonempty_file(path: Path) -> bool:
-    return path.is_file() and path.stat().st_size > 0
-
-
-def _index_ready(qdrant_dir: Path, parent_db: Path, bm25_corpus: Path) -> bool:
-    """Qdrant 本地目录、父块 SQLite、BM25 语料三者齐全才算可用。"""
-    if not (_is_nonempty_file(parent_db) and _is_nonempty_file(bm25_corpus)):
-        return False
-    meta = qdrant_dir / "meta.json"
-    collection_dir = qdrant_dir / "collection"
-    return (
-        _is_nonempty_file(meta)
-        and collection_dir.is_dir()
-        and any(collection_dir.iterdir())
-    )
+from app.index_health import check_index
 
 
 def ensure_env_file(project_root: Path = ROOT) -> bool:
@@ -61,42 +46,6 @@ def ensure_env_file(project_root: Path = ROOT) -> bool:
     shutil.copy2(template, env_file)
     print(f"已从模板创建：{env_file}")
     return False
-
-
-def _copy_qdrant_dir(source: Path, target: Path) -> None:
-    temp = target.with_name(target.name + ".tmp")
-    if temp.exists():
-        shutil.rmtree(temp)
-
-    # .lock 是 Qdrant 本地模式的进程锁，不能带到新目录里。
-    shutil.copytree(
-        source,
-        temp,
-        ignore=shutil.ignore_patterns(".lock"),
-    )
-
-    if target.exists():
-        shutil.rmtree(target)
-    temp.replace(target)
-
-
-def sync_index_to_storage(
-    qdrant_dir: Path,
-    parent_db: Path,
-    bm25_corpus: Path,
-    storage_dir: Path,
-) -> None:
-    """把项目根目录下的索引复制到 storage/，保留已有 checkpoints。"""
-    if not _index_ready(qdrant_dir, parent_db, bm25_corpus):
-        raise FileNotFoundError("索引不完整，无法同步到 storage/")
-
-    storage_dir = Path(storage_dir)
-    storage_dir.mkdir(parents=True, exist_ok=True)
-
-    _copy_qdrant_dir(Path(qdrant_dir), storage_dir / "qdrant_db")
-    shutil.copy2(parent_db, storage_dir / "parent_store.sqlite3")
-    shutil.copy2(bm25_corpus, storage_dir / "bm25_corpus.jsonl")
-    (storage_dir / "checkpoints").mkdir(exist_ok=True)
 
 
 def check_llm_config(config) -> None:
@@ -124,7 +73,8 @@ def check_models(config) -> None:
     if not dense_model.exists():
         raise RuntimeError(
             f"找不到嵌入模型：{dense_model}\n"
-            "请在 .env 设置 DENSE_MODEL，或修改 app/config.py 的默认路径。"
+            "请在 .env 设置 DENSE_MODEL（或 BGE_M3_MODEL_PATH），"
+            "或把模型放到项目 models/bge-m3。"
         )
 
     if config.RERANK_ENABLED:
@@ -132,7 +82,8 @@ def check_models(config) -> None:
         if not rerank_model.exists():
             print(
                 f"警告：找不到重排模型 {rerank_model}，"
-                "运行时检索会自动回退到 RRF；可设置 RERANK_ENABLED=false 关闭重排。"
+                "请在 .env 设置 RERANK_MODEL（或 RERANKER_PATH）；"
+                "运行时检索会自动回退到 RRF，也可设置 RERANK_ENABLED=false。"
             )
 
 
@@ -178,12 +129,12 @@ def print_next_steps() -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="初始化 LangGraph RAG（检查环境、构建索引、同步 storage/）。"
+        description="初始化 LangGraph RAG（检查环境、在 storage/ 下构建索引）。"
     )
     parser.add_argument(
         "--reindex",
         action="store_true",
-        help="忽略已有索引，重新构建并同步到 storage/。",
+        help="忽略已有索引，重新构建。",
     )
     parser.add_argument(
         "--start",
@@ -200,7 +151,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # 重要：必须在 .env 已存在之后再导入配置，这样新生成的 .env 才会被读取。
     from app import config
 
-    print("\n[1/3] 检查配置、PDF 和模型...")
+    print("\n[1/2] 检查配置、PDF 和模型...")
     try:
         check_llm_config(config)
         pdf_count = check_data_dir(config)
@@ -211,63 +162,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"  PDF：{pdf_count} 篇")
     print(f"  集合：{config.COLLECTION_NAME_V2}")
 
-    storage_dir = ROOT / STORAGE_DIRNAME
-    storage_qdrant = storage_dir / "qdrant_db"
-    storage_parent = storage_dir / "parent_store.sqlite3"
-    storage_bm25 = storage_dir / "bm25_corpus.jsonl"
+    index_kwargs = {
+        "qdrant_dir": Path(config.QDRANT_DIR),
+        "parent_db": Path(config.PARENT_DB),
+        "bm25_corpus": Path(config.BM25_CORPUS),
+        "manifest_path": Path(config.INDEX_MANIFEST),
+        "collection_name": config.COLLECTION_NAME_V2,
+    }
 
-    root_qdrant = Path(config.QDRANT_DIR)
-    root_parent = Path(config.PARENT_DB)
-    root_bm25 = Path(config.BM25_CORPUS)
-    source_is_storage = (
-        root_qdrant.resolve() == storage_qdrant.resolve()
-        and root_parent.resolve() == storage_parent.resolve()
-        and root_bm25.resolve() == storage_bm25.resolve()
-    )
-
-    root_ready = _index_ready(root_qdrant, root_parent, root_bm25)
-    storage_ready = _index_ready(storage_qdrant, storage_parent, storage_bm25)
-
-    print("\n[2/3] 检查/构建索引...")
-    ingested = False
+    print("\n[2/2] 检查/构建索引...")
     try:
-        if args.reindex or not root_ready:
+        checks = check_index(**index_kwargs)
+        if args.reindex or not all(checks.values()):
             if args.reindex:
                 print("  --reindex：强制重建索引")
             else:
-                print("  未发现完整索引，开始构建")
+                failed = "、".join(name for name, ok in checks.items() if not ok)
+                print(f"  索引不完整（{failed}），开始构建")
             run_ingest()
-            ingested = True
-            root_ready = _index_ready(root_qdrant, root_parent, root_bm25)
-            if not root_ready:
-                raise RuntimeError("索引命令结束，但输出文件不完整。")
-            storage_ready = _index_ready(
-                storage_qdrant, storage_parent, storage_bm25
-            )
+            checks = check_index(**index_kwargs)
+            if not all(checks.values()):
+                failed = "、".join(name for name, ok in checks.items() if not ok)
+                raise RuntimeError(f"索引命令结束，但检查仍未通过：{failed}")
         else:
-            print(f"  复用已有索引：{root_qdrant}")
+            print(f"  复用已有索引：{config.QDRANT_DIR}")
     except RuntimeError as exc:
         print(f"索引失败：{exc}")
-        return 1
-
-    print("\n[3/3] 同步 Docker 数据目录 storage/ ...")
-    try:
-        if source_is_storage:
-            (storage_dir / "checkpoints").mkdir(parents=True, exist_ok=True)
-            print("  配置已直接指向 storage/，无需复制")
-        elif args.reindex or ingested or not storage_ready:
-            sync_index_to_storage(
-                root_qdrant,
-                root_parent,
-                root_bm25,
-                storage_dir,
-            )
-            print(f"  已同步到：{storage_dir}")
-        else:
-            print(f"  复用已有 storage 索引：{storage_qdrant}")
-    except (OSError, shutil.Error) as exc:
-        print(f"同步失败：{exc}")
-        print("如果 Docker 容器正在使用 storage/，请先执行 docker compose down 再重试。")
         return 1
 
     if args.start:

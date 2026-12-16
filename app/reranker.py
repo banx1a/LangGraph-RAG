@@ -4,6 +4,8 @@ from sentence_transformers import CrossEncoder
 
 from app import config
 
+RERANK_DOC_CHARS = 2000
+
 
 @lru_cache(maxsize=1)
 def get_reranker():
@@ -18,7 +20,7 @@ def rerank_documents(query: str, docs, top_k: int):
         return []
 
     pairs = [
-        (query, doc.page_content[:2000])
+        (query, doc.page_content[:RERANK_DOC_CHARS])
         for doc in docs
     ]
     scores = get_reranker().predict(pairs)

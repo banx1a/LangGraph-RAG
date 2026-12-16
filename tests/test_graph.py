@@ -1,6 +1,7 @@
 from langchain_core.documents import Document
 
 from app import config, graph
+from app.state import GradeResult
 
 
 def test_format_history_keeps_only_recent_turns(monkeypatch):
@@ -42,10 +43,10 @@ def test_route_after_grade_handles_relevant_empty_and_retry():
 
 class FakeGrader:
     def invoke(self, messages):
-        return {
-            "relevant_indices": [2, 2, 99, 0],
-            "reason": "only the second document is relevant",
-        }
+        return GradeResult(
+            relevant_indices=[2, 2, 99, 0],
+            reason="only the second document is relevant",
+        )
 
 
 def test_grade_documents_filters_and_validates_indices(monkeypatch):

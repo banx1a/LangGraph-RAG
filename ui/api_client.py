@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping
 
 import httpx
+from dotenv import dotenv_values
 
 DEFAULT_API_URL = "http://127.0.0.1:8000"
 DEFAULT_TIMEOUT_SECONDS = 180.0
@@ -48,25 +50,14 @@ def load_ui_env(path: Path | str | None = None) -> None:
     """
     file_path = Path(path) if path is not None else UI_ENV_FILE
     try:
-        lines = file_path.read_text(encoding="utf-8").splitlines()
+        values = dotenv_values(file_path)
     except OSError:
         return
 
-    for raw_line in lines:
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
+    for key in UI_ENV_KEYS:
+        if key in os.environ:
             continue
-        if line.startswith("export "):
-            line = line[len("export "):].strip()
-        if "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        if key not in UI_ENV_KEYS or key in os.environ:
-            continue
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-            value = value[1:-1]
+        value = (values.get(key) or "").strip()
         if value:
             os.environ[key] = value
 
@@ -115,6 +106,19 @@ def _as_int(value: Any, default: int = 0) -> int:
         return default
 
 
+@lru_cache(maxsize=1)
+def _default_client() -> httpx.Client:
+    """复用连接池；每次请求单独传超时，连接错误后 httpx 会自行重连。"""
+    return httpx.Client()
+
+
+def _retry_after_message(prefix: str, response: httpx.Response) -> str:
+    retry_after = (response.headers.get("Retry-After") or "").strip()
+    if retry_after.isdigit() and int(retry_after) > 0:
+        return f"{prefix}，请约 {retry_after} 秒后重试。"
+    return f"{prefix}，请稍后重试。"
+
+
 def ask_api(
     question: str,
     session_id: str,
@@ -137,19 +141,22 @@ def ask_api(
     if not base.startswith(("http://", "https://")):
         raise ApiError("RAG_API_URL 配置无效，应类似 http://127.0.0.1:8000。")
     timeout_seconds = timeout if timeout is not None else get_timeout_seconds()
-
-    client_kwargs: dict[str, Any] = {
-        "timeout": httpx.Timeout(timeout_seconds, connect=5.0),
-    }
-    if transport is not None:
-        client_kwargs["transport"] = transport
+    request_timeout = httpx.Timeout(timeout_seconds, connect=5.0)
 
     try:
-        with httpx.Client(**client_kwargs) as client:
-            response = client.post(
+        payload = {"session_id": sid, "question": text}
+        headers = _headers(api_key)
+        if transport is not None:
+            with httpx.Client(timeout=request_timeout, transport=transport) as client:
+                response = client.post(
+                    f"{base}/chat", json=payload, headers=headers
+                )
+        else:
+            response = _default_client().post(
                 f"{base}/chat",
-                json={"session_id": sid, "question": text},
-                headers=_headers(api_key),
+                json=payload,
+                headers=headers,
+                timeout=request_timeout,
             )
     except httpx.TimeoutException:
         raise ApiError(
@@ -177,13 +184,15 @@ def ask_api(
             status_code=response.status_code,
         )
     if response.status_code == 429:
-        retry_after = (response.headers.get("Retry-After") or "").strip()
-        message = "请求过于频繁，请稍后重试。"
-        if retry_after.isdigit() and int(retry_after) > 0:
-            message = f"请求过于频繁，请约 {retry_after} 秒后重试。"
-        raise ApiError(message, status_code=response.status_code)
+        raise ApiError(
+            _retry_after_message("请求过于频繁", response),
+            status_code=response.status_code,
+        )
     if response.status_code == 503:
-        raise ApiError("服务繁忙，请稍后重试。", status_code=response.status_code)
+        raise ApiError(
+            _retry_after_message("服务繁忙", response),
+            status_code=response.status_code,
+        )
     if response.status_code >= 400:
         message = f"后端返回错误（HTTP {response.status_code}）。"
         detail = _error_detail(response)

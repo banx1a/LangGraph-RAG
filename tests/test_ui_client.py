@@ -203,6 +203,7 @@ def test_ask_api_maps_503_to_busy_message_without_leaking_key():
     handler, _ = _handler(
         status_code=503,
         payload={"detail": "当前请求较多，服务繁忙，请稍后重试"},
+        headers={"Retry-After": "7"},
     )
 
     with pytest.raises(ApiError) as exc_info:
@@ -216,6 +217,7 @@ def test_ask_api_maps_503_to_busy_message_without_leaking_key():
 
     assert exc_info.value.status_code == 503
     assert "服务繁忙" in exc_info.value.message
+    assert "7" in exc_info.value.message
     assert "secret-key" not in exc_info.value.message
 
 

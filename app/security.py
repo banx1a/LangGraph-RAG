@@ -13,7 +13,7 @@ import math
 import secrets
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 
 from fastapi import Depends, HTTPException, Request, Response, status
@@ -24,6 +24,8 @@ from app.observability import log_event
 
 WINDOW_SECONDS = 60.0
 CHAT_BUSY_RETRY_AFTER = 5
+AUTH_FAILURE_PREFIX = "auth-fail:"
+MAX_RATE_LIMIT_BUCKETS = 4096
 
 api_key_header = APIKeyHeader(
     name="X-API-Key",
@@ -57,8 +59,11 @@ def validate_security_config() -> None:
         )
     if config.RATE_LIMIT_PER_MINUTE < 1:
         raise RuntimeError("RATE_LIMIT_PER_MINUTE 必须是大于 0 的整数。")
-    if config.CHAT_MAX_CONCURRENCY < 1:
-        raise RuntimeError("CHAT_MAX_CONCURRENCY 必须是大于 0 的整数。")
+    if config.CHAT_MAX_CONCURRENCY != 1:
+        raise RuntimeError(
+            "CHAT_MAX_CONCURRENCY 当前必须为 1：Qdrant local 与 SQLite checkpointer "
+            "仅支持单进程和单请求执行。"
+        )
 
 
 def _client_ip(request: Request) -> str:
@@ -105,18 +110,7 @@ def require_api_key(
 
     candidate = (provided or "").strip()
     if not candidate:
-        log_event(
-            "auth_failed",
-            level=logging.WARNING,
-            reason="missing",
-            path=request.url.path,
-            client_ip=_client_ip(request),
-        )
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="API Key 缺失或无效",
-            headers={"WWW-Authenticate": "ApiKey"},
-        )
+        _raise_auth_failure(request, reason="missing")
 
     matched = False
     for key in keys:
@@ -124,18 +118,10 @@ def require_api_key(
             matched = True
 
     if not matched:
-        log_event(
-            "auth_failed",
-            level=logging.WARNING,
+        _raise_auth_failure(
+            request,
             reason="invalid",
-            path=request.url.path,
-            client_ip=_client_ip(request),
             key_fingerprint=_key_fingerprint(candidate),
-        )
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="API Key 缺失或无效",
-            headers={"WWW-Authenticate": "ApiKey"},
         )
 
     fingerprint = _key_fingerprint(candidate)
@@ -145,10 +131,26 @@ def require_api_key(
 class SlidingWindowLimiter:
     """线程安全的内存滑动窗口限流器（60 秒窗口）。"""
 
-    def __init__(self, window_seconds: float = WINDOW_SECONDS) -> None:
+    def __init__(
+        self,
+        window_seconds: float = WINDOW_SECONDS,
+        max_buckets: int = MAX_RATE_LIMIT_BUCKETS,
+    ) -> None:
         self._window_seconds = window_seconds
+        self._max_buckets = max(1, int(max_buckets))
         self._lock = threading.Lock()
-        self._buckets: dict[str, deque[float]] = {}
+        # OrderedDict 按最近使用顺序保存身份；空桶会被删除，桶数有上限，
+        # 防止长期运行后不同 IP / Key 把内存撑大。
+        self._buckets: OrderedDict[str, deque[float]] = OrderedDict()
+
+    def _prune_expired(self, cutoff: float) -> None:
+        expired = [
+            identity
+            for identity, bucket in self._buckets.items()
+            if not bucket or bucket[-1] <= cutoff
+        ]
+        for identity in expired:
+            del self._buckets[identity]
 
     def check(self, identity: str) -> RateLimitDecision:
         limit = max(1, int(config.RATE_LIMIT_PER_MINUTE))
@@ -156,9 +158,23 @@ class SlidingWindowLimiter:
         cutoff = now - self._window_seconds
 
         with self._lock:
-            bucket = self._buckets.setdefault(identity, deque())
-            while bucket and bucket[0] <= cutoff:
-                bucket.popleft()
+            bucket = self._buckets.get(identity)
+            if bucket is not None:
+                while bucket and bucket[0] <= cutoff:
+                    bucket.popleft()
+                if not bucket:
+                    del self._buckets[identity]
+                    bucket = None
+                else:
+                    self._buckets.move_to_end(identity)
+
+            if bucket is None:
+                if len(self._buckets) >= self._max_buckets:
+                    self._prune_expired(cutoff)
+                    while len(self._buckets) >= self._max_buckets:
+                        self._buckets.popitem(last=False)
+                bucket = deque()
+                self._buckets[identity] = bucket
 
             if len(bucket) >= limit:
                 oldest = bucket[0]
@@ -191,6 +207,18 @@ class SlidingWindowLimiter:
         with self._lock:
             self._buckets.clear()
 
+    def refund_last(self, identity: str) -> None:
+        """撤销该身份最近一次占用；用于拿到执行槽位失败时退回配额。"""
+        with self._lock:
+            bucket = self._buckets.get(identity)
+            if not bucket:
+                return
+            bucket.pop()
+            if bucket:
+                self._buckets.move_to_end(identity)
+            else:
+                del self._buckets[identity]
+
 
 rate_limiter = SlidingWindowLimiter()
 
@@ -203,7 +231,43 @@ def _rate_limit_headers(decision: RateLimitDecision) -> dict[str, str]:
     }
 
 
-def enforce_rate_limit(identity: str, response: Response) -> None:
+def _raise_auth_failure(request: Request, reason: str, **extra) -> None:
+    """先按 IP 对失败尝试做预鉴权限流，再返回 401，避免无限试 Key。"""
+    identity = f"{AUTH_FAILURE_PREFIX}{_client_ip(request)}"
+    decision = rate_limiter.check(identity)
+    if not decision.allowed:
+        headers = _rate_limit_headers(decision)
+        headers["Retry-After"] = str(decision.retry_after)
+        log_event(
+            "rate_limited",
+            level=logging.WARNING,
+            identity=identity,
+            scope="auth",
+            limit=decision.limit,
+            retry_after=decision.retry_after,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="请求过于频繁，请稍后重试",
+            headers=headers,
+        )
+
+    log_event(
+        "auth_failed",
+        level=logging.WARNING,
+        reason=reason,
+        path=request.url.path,
+        client_ip=_client_ip(request),
+        **extra,
+    )
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="API Key 缺失或无效",
+        headers={"WWW-Authenticate": "ApiKey"},
+    )
+
+
+def enforce_rate_limit(identity: str, response: Response, *, scope: str = "chat") -> None:
     decision = rate_limiter.check(identity)
     headers = _rate_limit_headers(decision)
     if not decision.allowed:
@@ -211,6 +275,7 @@ def enforce_rate_limit(identity: str, response: Response) -> None:
             "rate_limited",
             level=logging.WARNING,
             identity=identity,
+            scope=scope,
             limit=decision.limit,
             retry_after=decision.retry_after,
         )
@@ -225,11 +290,12 @@ def enforce_rate_limit(identity: str, response: Response) -> None:
         response.headers[name] = value
 
 
-def _concurrency_limit() -> int:
-    return max(1, int(config.CHAT_MAX_CONCURRENCY))
+def refund_rate_limit(identity: str) -> None:
+    """退回最近一次限流配额（例如并发槽位已满、请求未真正执行）。"""
+    rate_limiter.refund_last(identity)
 
 
-chat_semaphore = threading.BoundedSemaphore(_concurrency_limit())
+chat_semaphore = threading.BoundedSemaphore(1)
 
 
 def acquire_chat_slot() -> bool:
@@ -245,4 +311,4 @@ def reset_security_state() -> None:
     """清空限流桶并重建信号量，仅供测试隔离使用。"""
     global chat_semaphore
     rate_limiter.reset()
-    chat_semaphore = threading.BoundedSemaphore(_concurrency_limit())
+    chat_semaphore = threading.BoundedSemaphore(1)

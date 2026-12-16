@@ -6,6 +6,7 @@ from langchain_qdrant import QdrantVectorStore
 
 from app import config
 from app.chunker import build_parent_child_chunks
+from app.index_health import read_vector_size, remove_manifest, write_manifest
 from app.parent_store import clear_parents, save_parents
 from app.store import get_embeddings
 
@@ -24,6 +25,12 @@ def main():
 
     print(f"父块：{len(parents)}")
     print(f"子块：{len(children)}")
+
+    config.PARENT_DB.parent.mkdir(parents=True, exist_ok=True)
+    config.BM25_CORPUS.parent.mkdir(parents=True, exist_ok=True)
+    config.QDRANT_DIR.mkdir(parents=True, exist_ok=True)
+    # 从这里开始会覆盖旧索引；先删除 manifest，失败时 /health 不会误报可用。
+    remove_manifest(config.INDEX_MANIFEST)
 
     clear_parents()
     save_parents(parents)
@@ -47,6 +54,19 @@ def main():
         path=str(config.QDRANT_DIR),
         collection_name=config.COLLECTION_NAME_V2,
         force_recreate=True,
+    )
+
+    vector_size = read_vector_size(config.QDRANT_DIR, config.COLLECTION_NAME_V2)
+    if vector_size is None:
+        raise RuntimeError("Qdrant 索引已写入，但无法读取向量维度，manifest 未生成。")
+    write_manifest(
+        config.INDEX_MANIFEST,
+        collection_name=config.COLLECTION_NAME_V2,
+        embedding_model=config.DENSE_MODEL,
+        vector_size=vector_size,
+        pdf_count=len(pdfs),
+        parent_count=len(parents),
+        child_count=len(children),
     )
 
     print(f"v2 索引完成：{config.COLLECTION_NAME_V2}")

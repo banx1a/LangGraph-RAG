@@ -1,11 +1,11 @@
 from app import config
 from app.graph import ask
-from app.rag import build_citations
+from app.sources import build_citations
 from app.store import close_store
 
 
 def main():
-    print("RAG v1（LangGraph Agentic RAG）已启动")
+    print("LangGraph Agentic RAG 已启动")
     print(f"模型：{config.LLM_MODEL}")
     print(f"最大改写次数：{config.MAX_RETRIES}")
     print("输入 q 退出。")
@@ -20,7 +20,7 @@ def main():
                 continue
 
             try:
-                answer, docs, state = ask(question,thread_id="cli")
+                answer, docs, state = ask(question, thread_id="cli")
             except Exception as exc:
                 print(f"\n出错：{exc}")
                 continue

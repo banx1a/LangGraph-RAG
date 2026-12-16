@@ -456,7 +456,7 @@ def _context_summaries(sample, limit=220):
     summaries = []
     for idx, context in enumerate(contexts):
         meta = metas[idx] if idx < len(metas) else {}
-        excerpt = " ".join((context or "").split())[:limit]
+        excerpt = " ".join((context or "").split())[:limit].rstrip()
         summaries.append({
             "source": meta.get("source"),
             "page": meta.get("page"),
@@ -492,6 +492,7 @@ def _per_question(sample, scoring):
 
 
 def _metric_summary(per_question):
+    """只对非 null 的 RAGAS 分数求均值；拒答和失败样本不补 0。"""
     summary = {}
     for key in SCORE_FIELDS:
         values = []
@@ -656,6 +657,7 @@ def build_report(
             "score_only": bool(score_only),
             "note": (
                 "retrieved_contexts 使用完整父块 page_content（未截断）；"
+                "RAGAS 四项指标只对有效样本求均值，拒答不补 0；"
                 "latency_ms 只统计 RAG 回答阶段，不含 RAGAS 裁判耗时；"
                 "PDF 页码为 metadata 中的 0-based 页码"
             ),
@@ -807,7 +809,7 @@ def render_markdown(report):
         "# 前提：基础解释器已安装 requirements.txt，评测虚拟环境已安装 requirements-eval.txt",
         run_prefix + " --limit 3 --no-rerank",
         full_command,
-        run_prefix + " --score-only",
+        run_prefix + " --score-only" + rerank_suffix,
         "~~~",
         "",
         "## 局限性",
@@ -815,7 +817,7 @@ def render_markdown(report):
         "- RAGAS 使用 LLM 作为裁判，单次结果会有模型随机性与 API 波动；这里记录的是单次运行的观测，不是统计显著性结论。",
         "- 评测集只有 40 题（35 可答 + 5 无答案）和 5 篇 PDF，样本量小，适合做项目内回归和案例诊断，不宜外推到所有中文文档。",
         "- 5 道无答案题不参与 RAGAS 指标，只用自定义拒答判据统计拒答率；该判据不是 RAGAS 官方指标。",
-        "- 可回答题被拒答时按 0 分参与 RAGAS 均值，因为参考答案存在但系统没有回答；因此误拒答和检索失败会同时压低四项指标，需要结合「可回答题误拒答」一节一起读。",
+        "- 可回答题被拒答时不会按 0 分补入均值：四项 RAGAS 指标只对实际返回的非 null 分数求均值，拒答样本可能仍被裁判判为忠实于上下文（如 faithfulness=1.0）。因此必须结合「可回答题误拒答」和各项有效样本数阅读，不能把缺失样本从均值中排除后仍按全量题数解读。",
         "- 延迟只统计 RAG 回答阶段（CPU 本地模型 + rerank 配置会影响结果），不含 RAGAS 裁判调用。",
         "- 检索上下文取完整父块文本，长上下文可能影响裁判的判断；不同题面的上下文长度也不一致。",
         "- 自动报告的低分案例用于定位线索，需要结合完整回答和上下文人工复核原因。",
@@ -876,13 +878,12 @@ def main():
         missing = [
             q["id"]
             for q in answerable
-            if not isinstance(existing.get(q["id"]), dict)
-            or existing[q["id"]].get("question") != q.get("question")
+            if not _cache_valid(existing.get(q["id"]), q, signature)
         ]
         if missing:
             raise SystemExit(
-                f"--score-only 缺少 {len(missing)} 道题的缓存样本：{missing[:10]}。",
-                "请先运行生成（不要加 --score-only）。",
+                f"--score-only 缺少与当前生成配置匹配的缓存样本：{len(missing)} 道（{missing[:10]}）。"
+                "\n请先按相同生成配置（包括是否 --no-rerank）运行一次生成，再执行 --score-only。"
             )
         rows = existing
         answerable_rows = [rows[q["id"]] for q in answerable]

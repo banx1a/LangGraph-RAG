@@ -19,7 +19,7 @@
 
 ## run_eval.py
 
-    D:\python3.13\python.exe -m eval.run_eval
+    .venv\Scripts\python.exe -m eval.run_eval
 
 输出：
 
@@ -27,3 +27,12 @@
 - eval/reports/ablation.md
 
 当前模式：dense、bm25、rrf、rerank。
+
+检索脚本复用生产代码的 `rrf_fuse`、`restore_parents` 和 `rerank_documents`：
+rerank 候选数为 `config.FUSION_TOP_K`（20），每个父块最多截断 2000 字。
+仓库中的 `ablation.md` / `ablation.json` 和 README 消融表为 2026-12-16 按上述配置重跑的结果。
+
+## run_ragas.py
+
+`run_ragas.py` 生成 `docs/eval/v4_ragas.md` 与 `eval/reports/ragas.json`，逐题回答与完整上下文在 `eval/ragas_samples.jsonl`（已 gitignore）。
+2026-12-16 的重跑使用 `--no-rerank`，运行配置、指标和人工复核见 `docs/eval/v4_ragas.md`。

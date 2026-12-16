@@ -1,0 +1,39 @@
+{
+  "n_questions": 40,
+  "n_answerable": 35,
+  "n_unanswerable": 5,
+  "top_k": 5,
+  "fusion_top_k": 20,
+  "rerank_doc_chars": 2000,
+  "note": "page recall uses 0-based PDF page values stored in metadata; rerank uses production rerank_documents with one parent per candidate",
+  "modes": {
+    "dense": {
+      "n": 35,
+      "file_recall_at_5": 0.6857,
+      "page_recall_at_5": 0.4571,
+      "page_mrr": 0.3533,
+      "p95_ms": 140.2
+    },
+    "bm25": {
+      "n": 35,
+      "file_recall_at_5": 0.8571,
+      "page_recall_at_5": 0.5714,
+      "page_mrr": 0.5,
+      "p95_ms": 36.2
+    },
+    "rrf": {
+      "n": 35,
+      "file_recall_at_5": 0.8571,
+      "page_recall_at_5": 0.5143,
+      "page_mrr": 0.3738,
+      "p95_ms": 13.4
+    },
+    "rerank": {
+      "n": 35,
+      "file_recall_at_5": 0.9714,
+      "page_recall_at_5": 0.6571,
+      "page_mrr": 0.6095,
+      "p95_ms": 27409.7
+    }
+  }
+}

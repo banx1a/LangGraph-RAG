@@ -11,11 +11,13 @@ storage/
 checkpoints/
 parent_store.sqlite3
 bm25_corpus.jsonl
-reports/
-eval/reports/
+models/
+.index_backup/
+/reports/
 eval/ragas_samples.jsonl
 eval/ragas_checkpoints.sqlite3
 .pytest_cache/
 .coverage
 htmlcov/
 .ruff_cache/
+jieba.cache
